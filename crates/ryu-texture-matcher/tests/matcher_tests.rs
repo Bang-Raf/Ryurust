@@ -62,12 +62,12 @@ fn test_target_and_samples_compatible() {
 
 #[test]
 fn test_format_classes() {
-    assert_eq!(get_format_class(65), FormatClass::Bc1Rgba as u8); // Bc1RgbaUnorm
-    assert_eq!(get_format_class(68), FormatClass::Bc1Rgba as u8); // Bc1RgbaSrgb
-    assert_eq!(get_format_class(75), FormatClass::Bc7 as u8); // Bc7Unorm
-    assert_eq!(get_format_class(76), FormatClass::Bc7 as u8); // Bc7Srgb
-    assert_eq!(get_format_class(109), FormatClass::Astc4x4 as u8); // Astc4x4Unorm
-    assert_eq!(get_format_class(123), FormatClass::Astc4x4 as u8); // Astc4x4Srgb
+    assert_eq!(get_format_class(64), FormatClass::Bc1Rgba as u8); // Bc1RgbaUnorm
+    assert_eq!(get_format_class(67), FormatClass::Bc1Rgba as u8); // Bc1RgbaSrgb
+    assert_eq!(get_format_class(74), FormatClass::Bc7 as u8); // Bc7Unorm
+    assert_eq!(get_format_class(75), FormatClass::Bc7 as u8); // Bc7Srgb
+    assert_eq!(get_format_class(112), FormatClass::Astc4x4 as u8); // Astc4x4Unorm
+    assert_eq!(get_format_class(126), FormatClass::Astc4x4 as u8); // Astc4x4Srgb
     assert_eq!(get_format_class(0), FormatClass::Unclassified as u8);
 }
 
@@ -79,23 +79,23 @@ fn test_format_matches() {
         TextureMatchQuality::Perfect
     );
 
-    // Depth-as-color alias: D32Float (52) -> R32Float (9)
+    // Depth-as-color alias: D32Float (51) -> R32Float (9)
     assert_eq!(
-        format_matches(52, 9, true, false),
+        format_matches(51, 9, true, false),
         TextureMatchQuality::FormatAlias
     );
     assert_eq!(
-        format_matches(52, 9, false, false),
+        format_matches(51, 9, false, false),
         TextureMatchQuality::NoMatch
     );
 
-    // 2D engine S8Uint (49) -> R8Unorm (0)
+    // 2D engine S8Uint (48) -> R8Unorm (0)
     assert_eq!(
-        format_matches(49, 0, false, true),
+        format_matches(48, 0, false, true),
         TextureMatchQuality::FormatAlias
     );
     assert_eq!(
-        format_matches(49, 0, false, false),
+        format_matches(48, 0, false, false),
         TextureMatchQuality::NoMatch
     );
 }
@@ -108,13 +108,23 @@ fn test_view_target_compatibility() {
         TextureViewCompatibility::Full
     );
 
-    // 2D vs Cubemap with and without caps
+    // 2D vs Cubemap is always Incompatible even with cubemap view support
     assert_eq!(
         view_target_compatible(1, 7, false),
         TextureViewCompatibility::Incompatible
     );
     assert_eq!(
         view_target_compatible(1, 7, true),
+        TextureViewCompatibility::Incompatible
+    );
+
+    // 2DArray vs Cubemap with and without caps
+    assert_eq!(
+        view_target_compatible(4, 7, false),
+        TextureViewCompatibility::CopyOnly
+    );
+    assert_eq!(
+        view_target_compatible(4, 7, true),
         TextureViewCompatibility::Full
     );
 
@@ -141,9 +151,9 @@ fn test_view_target_compatibility() {
 
 #[test]
 fn test_view_format_compatibility() {
-    // BC7Unorm vs BC7Srgb (both class Bc7)
+    // BC7Unorm (74) vs BC7Srgb (75) (both class Bc7)
     let k_bc7_u = PackedTextureKey::new(
-        75,
+        74,
         1,
         0,
         1,
@@ -159,7 +169,7 @@ fn test_view_format_compatibility() {
         false,
     );
     let k_bc7_s = PackedTextureKey::new(
-        76,
+        75,
         1,
         0,
         1,
@@ -178,6 +188,19 @@ fn test_view_format_compatibility() {
         view_format_compatible(k_bc7_u, k_bc7_s, false, false, false, false),
         TextureViewCompatibility::Full
     );
+
+    // Unclassified compressed formats (Etc2RgbPtaUnorm=80 vs Etc2RgbPtaSrgb=83)
+    let k_etc_pta_u = PackedTextureKey::new(80, 1, 0, 1, 2, 3, 0, 1, 1, false, 8, 0, true, false);
+    let k_etc_pta_s = PackedTextureKey::new(83, 1, 0, 1, 2, 3, 0, 1, 1, false, 8, 0, true, false);
+    assert_eq!(
+        view_format_compatible(k_etc_pta_u, k_etc_pta_s, false, false, false, false),
+        TextureViewCompatibility::Full
+    );
+
+    // 16x MSAA sample count preservation
+    let k_ms16 = PackedTextureKey::new(36, 5, 0, 1, 2, 3, 0, 16, 16, false, 4, 0, false, false);
+    assert_eq!(k_ms16.samples_x(), 16);
+    assert_eq!(k_ms16.samples_y(), 16);
 
     // Format aliasing R8G8B8A8Unorm (36, 4 bpp) vs R32G32B32A32Float (45, 16 bpp)
     let k_rgba8 = PackedTextureKey::new(36, 1, 0, 1, 2, 3, 0, 1, 1, false, 4, 0, false, false);
@@ -201,5 +224,5 @@ fn test_c_abi_lifecycle() {
     assert_eq!(ryu_texture_target_samples_compatible(k1, k2), 1);
 
     assert_eq!(ryu_texture_format_matches(36, 36, 0, 0), 2); // Perfect
-    assert_eq!(ryu_texture_get_format_class(75), FormatClass::Bc7 as u32);
+    assert_eq!(ryu_texture_get_format_class(74), FormatClass::Bc7 as u32);
 }

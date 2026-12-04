@@ -1,133 +1,87 @@
-using Ryujinx.Common.Logging;
+using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 
 namespace Ryujinx.Audio.Renderer.Dsp
 {
     public static unsafe class NativeAudioMixer
     {
         private const string LibraryName = "ryu_audio_mixer";
+        internal const bool DefaultOptimal = false;
 
-        private delegate uint VersionFn();
-        private delegate int MixFn(float* output, float* input, nuint count, float volume);
-        private delegate int MixRampFn(float* output, float* input, nuint count, float volume0, float volume1, float* outLastSample);
-        private delegate int MixBatchFn(float* output, float** inputs, float* volumes, nuint voiceCount, nuint sampleCount);
-        private delegate int MixMatrixFn(float** outputs, nuint outputChannels, float* input, float* gains, nuint sampleCount);
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, float*, nuint, float, int> _mix;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, float*, nuint, float, float, float*, int> _mixRamp;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, nuint, nuint, ushort*, ushort*, float*, float*, float*, nuint, int> _mixRampGrouped;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, float**, float*, nuint, nuint, int> _mixBatch;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<float**, nuint, float*, float*, nuint, int> _mixMatrix;
 
-        private static readonly VersionFn _version;
-        private static readonly MixFn _mix;
-        private static readonly MixRampFn _mixRamp;
-        private static readonly MixBatchFn _mixBatch;
-        private static readonly MixMatrixFn _mixMatrix;
-
+        private static readonly bool _loaded;
         private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
         private static string _loadedFrom;
         private static string _loadFailure;
         private static readonly List<string> _missingExports = [];
 
-        public static bool IsAvailable => _isAvailable;
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
 
         static NativeAudioMixer()
         {
+            uint? version = null;
             try
             {
-                IntPtr handle = LoadNativeLibrary();
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
                 if (handle != IntPtr.Zero)
                 {
-                    _version = GetExport<VersionFn>(handle, "ryu_audio_mixer_version");
-                    _mix = GetExport<MixFn>(handle, "ryu_audio_mix");
-                    _mixRamp = GetExport<MixRampFn>(handle, "ryu_audio_mix_ramp");
-                    _mixBatch = GetExport<MixBatchFn>(handle, "ryu_audio_mix_batch");
-                    _mixMatrix = GetExport<MixMatrixFn>(handle, "ryu_audio_mix_matrix");
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_audio_mixer_version");
+                    _mix = (delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, float*, nuint, float, int>)GetExportPtr(handle, "ryu_audio_mix");
+                    _mixRamp = (delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, float*, nuint, float, float, float*, int>)GetExportPtr(handle, "ryu_audio_mix_ramp");
+                    _mixRampGrouped = (delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, nuint, nuint, ushort*, ushort*, float*, float*, float*, nuint, int>)GetExportPtr(handle, "ryu_audio_mix_ramp_grouped");
+                    _mixBatch = (delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, float**, float*, nuint, nuint, int>)GetExportPtr(handle, "ryu_audio_mix_batch");
+                    _mixMatrix = (delegate* unmanaged[Cdecl, SuppressGCTransition]<float**, nuint, float*, float*, nuint, int>)GetExportPtr(handle, "ryu_audio_mix_matrix");
 
-                    _isAvailable = _version != null && _mix != null && _mixRamp != null && _version() >= 0x00010000;
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _mix != null
+                        && _mixRamp != null
+                        && _mixRampGrouped != null
+                        && _mixBatch != null
+                        && _mixMatrix != null
+                        && version >= 0x00010000;
                 }
             }
             catch (Exception e)
             {
-                _isAvailable = false;
+                _loaded = false;
                 _loadFailure = e.Message;
             }
 
-            LogLoadResult();
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
         }
 
-        private static IntPtr LoadNativeLibrary()
-        {
-            string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
-            string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
-            string fileName = $"{prefix}{LibraryName}{ext}";
-
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] probePaths = [
-                Path.Combine(baseDir, fileName),
-                Path.Combine(baseDir, "lib", fileName),
-                Path.Combine(baseDir, "runtimes", "linux-x64", "native", fileName),
-                Path.Combine(baseDir, "..", "linux_test_suite", "lib", fileName),
-                Path.Combine(baseDir, "..", "crates", "target", "release", fileName),
-                fileName
-            ];
-
-            foreach (string path in probePaths)
-            {
-                if (File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr h))
-                {
-                    _loadedFrom = path;
-                    return h;
-                }
-            }
-
-            if (NativeLibrary.TryLoad(LibraryName, Assembly.GetExecutingAssembly(), null, out IntPtr defaultHandle))
-            {
-                _loadedFrom = $"{LibraryName} (system library path)";
-                return defaultHandle;
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static T GetExport<T>(IntPtr handle, string name) where T : Delegate
-        {
-            if (NativeLibrary.TryGetExport(handle, name, out IntPtr address))
-            {
-                return Marshal.GetDelegateForFunctionPointer<T>(address);
-            }
-            _missingExports.Add(name);
-            return null;
-        }
-
-        private static void LogLoadResult()
-        {
-            if (_isAvailable)
-            {
-                uint version = _version();
-                string missing = _missingExports.Count == 0 ? string.Empty : $" (missing exports: {string.Join(", ", _missingExports)})";
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: using native {LibraryName} {version >> 16}.{version & 0xFFFF} from {_loadedFrom}{missing}");
-            }
-            else if (_loadedFrom == null && _loadFailure == null)
-            {
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: {LibraryName} not found, using the C# implementation");
-            }
-            else
-            {
-                string reason = _loadFailure
-                    ?? (_missingExports.Count != 0 ? $"missing exports: {string.Join(", ", _missingExports)}" : "version too old");
-                Logger.Warning?.Print(LogClass.Application, $"Ryurust: {LibraryName} found at {_loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
-            }
-        }
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
         public static bool TryMix(Span<float> output, ReadOnlySpan<float> input, float volume)
         {
-            if (!_isAvailable || output.IsEmpty || input.IsEmpty)
+            if (!IsAvailable || output.IsEmpty || input.IsEmpty)
             {
                 return false;
             }
 
-            int count = Math.Min(output.Length, input.Length);
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
+            }
 
+            int count = Math.Min(output.Length, input.Length);
             fixed (float* pOut = output)
             fixed (float* pIn = input)
             {
@@ -138,14 +92,18 @@ namespace Ryujinx.Audio.Renderer.Dsp
         public static bool TryMixRamp(Span<float> output, ReadOnlySpan<float> input, float volume0, float volume1, out float lastSample)
         {
             lastSample = 0.0f;
-            if (!_isAvailable || output.IsEmpty || input.IsEmpty)
+            if (!IsAvailable || output.IsEmpty || input.IsEmpty)
             {
                 return false;
             }
 
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
+            }
+
             int count = Math.Min(output.Length, input.Length);
             float last = 0.0f;
-
             fixed (float* pOut = output)
             fixed (float* pIn = input)
             {
@@ -157,6 +115,76 @@ namespace Ryujinx.Audio.Renderer.Dsp
             }
 
             return false;
+        }
+
+        public static bool TryMixRampGrouped(
+            Span<float> buffers,
+            int bufferCount,
+            int sampleCount,
+            ReadOnlySpan<ushort> inputIndices,
+            ReadOnlySpan<ushort> outputIndices,
+            ReadOnlySpan<float> volume0s,
+            ReadOnlySpan<float> volume1s,
+            Span<float> outLastSamples)
+        {
+            int channels = Math.Min(Math.Min(inputIndices.Length, outputIndices.Length), Math.Min(volume0s.Length, volume1s.Length));
+            if (!IsAvailable || channels <= 0 || outLastSamples.Length < channels || sampleCount <= 0 || bufferCount <= 0)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
+            }
+
+            fixed (float* pBuf = buffers)
+            fixed (ushort* pInIdx = inputIndices)
+            fixed (ushort* pOutIdx = outputIndices)
+            fixed (float* pV0 = volume0s)
+            fixed (float* pV1 = volume1s)
+            fixed (float* pLast = outLastSamples)
+            {
+                return _mixRampGrouped(pBuf, (nuint)bufferCount, (nuint)sampleCount, pInIdx, pOutIdx, pV0, pV1, pLast, (nuint)channels) == 0;
+            }
+        }
+
+        public static bool TryMixBatch(Span<float> output, float** inputs, ReadOnlySpan<float> volumes, int voiceCount, int sampleCount)
+        {
+            if (!IsAvailable || output.Length < sampleCount || inputs == null || volumes.Length < voiceCount || voiceCount <= 0 || sampleCount <= 0)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
+            }
+
+            fixed (float* pOut = output)
+            fixed (float* pVol = volumes)
+            {
+                return _mixBatch(pOut, inputs, pVol, (nuint)voiceCount, (nuint)sampleCount) == 0;
+            }
+        }
+
+        public static bool TryMixMatrix(float** outputs, int outputChannels, ReadOnlySpan<float> input, ReadOnlySpan<float> gains, int sampleCount)
+        {
+            if (!IsAvailable || outputs == null || outputChannels <= 0 || input.Length < sampleCount || gains.Length < outputChannels || sampleCount <= 0)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
+            }
+
+            fixed (float* pIn = input)
+            fixed (float* pGains = gains)
+            {
+                return _mixMatrix(outputs, (nuint)outputChannels, pIn, pGains, (nuint)sampleCount) == 0;
+            }
         }
     }
 }

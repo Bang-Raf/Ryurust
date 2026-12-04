@@ -316,4 +316,93 @@ mod tests {
         assert_eq!(&back[..linear.len()], &linear[..]);
         assert!(back[linear.len()..].iter().all(|&b| b == 0xEE));
     }
+
+    #[test]
+    fn non_power_of_two_bpp_137x73_roundtrip_seq_and_par() {
+        // Width 137 at bpp=12 uses non-power-of-two alignment (64 / 12 = 5).
+        let (w, h, bpp, gob_y) = (137i32, 73i32, 12i32, 4i32);
+        let stride = 1664usize; // AlignUp(137 * 12 + 12, 16)
+        let row_bytes = (w * bpp) as usize;
+        let lin_len = h as usize * stride;
+        let linear: Vec<u8> = (0..lin_len)
+            .map(|i| (i.wrapping_mul(31) ^ 0x5A) as u8)
+            .collect();
+        // SAFETY: takes no pointers.
+        let bl_size = unsafe { ryu_swizzle_query_block_linear_size(w, h, 1, bpp, gob_y, 1) };
+        let mut bl_seq = vec![0u8; bl_size];
+        let mut bl_par = vec![0u8; bl_size];
+        let mut back_seq = vec![0xA5u8; lin_len];
+        let mut back_par = vec![0xA5u8; lin_len];
+
+        // SAFETY: every buffer is a distinct local at least as long as the length passed.
+        unsafe {
+            assert_eq!(
+                ryu_swizzle_pitch_to_block_linear(
+                    bl_seq.as_mut_ptr(),
+                    bl_size,
+                    linear.as_ptr(),
+                    lin_len,
+                    w,
+                    h,
+                    stride as i32,
+                    bpp,
+                    gob_y
+                ),
+                SWIZZLE_STATUS_SUCCESS
+            );
+            assert_eq!(
+                ryu_swizzle_pitch_to_block_linear_parallel(
+                    bl_par.as_mut_ptr(),
+                    bl_size,
+                    linear.as_ptr(),
+                    lin_len,
+                    w,
+                    h,
+                    stride as i32,
+                    bpp,
+                    gob_y
+                ),
+                SWIZZLE_STATUS_SUCCESS
+            );
+            assert_eq!(bl_seq, bl_par);
+
+            assert_eq!(
+                ryu_swizzle_block_linear_to_pitch(
+                    back_seq.as_mut_ptr(),
+                    lin_len,
+                    bl_seq.as_ptr(),
+                    bl_size,
+                    w,
+                    h,
+                    stride as i32,
+                    bpp,
+                    gob_y
+                ),
+                SWIZZLE_STATUS_SUCCESS
+            );
+            assert_eq!(
+                ryu_swizzle_block_linear_to_pitch_parallel(
+                    back_par.as_mut_ptr(),
+                    lin_len,
+                    bl_par.as_ptr(),
+                    bl_size,
+                    w,
+                    h,
+                    stride as i32,
+                    bpp,
+                    gob_y
+                ),
+                SWIZZLE_STATUS_SUCCESS
+            );
+        }
+
+        assert_eq!(back_seq, back_par);
+        for y in 0..h as usize {
+            let off = y * stride;
+            assert_eq!(
+                &back_seq[off..off + row_bytes],
+                &linear[off..off + row_bytes]
+            );
+        }
+    }
 }

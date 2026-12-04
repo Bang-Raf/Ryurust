@@ -5,6 +5,10 @@ pub struct MmeMethodCall {
     pub value: i32,
 }
 
+pub const MME_FLAG_OVERFLOW: u32 = 1 << 0;
+pub const MME_FLAG_STEP_LIMIT: u32 = 1 << 1;
+pub const MME_FLAG_READ_REG_AFTER_SEND: u32 = 1 << 2;
+
 pub struct MmeInterpreter {
     gprs: [i32; 8],
     meth_addr: i32,
@@ -15,6 +19,10 @@ pub struct MmeInterpreter {
     ignore_exit_flag: bool,
     pc: usize,
     last_run_hit_step_limit: bool,
+    last_run_overflowed: bool,
+    has_sent_method: bool,
+    last_run_read_reg_after_send: bool,
+    last_fifo_pos: usize,
 }
 
 /// Maximum number of instructions one macro invocation may execute before it is treated as
@@ -42,6 +50,10 @@ impl MmeInterpreter {
             ignore_exit_flag: false,
             pc: 0,
             last_run_hit_step_limit: false,
+            last_run_overflowed: false,
+            has_sent_method: false,
+            last_run_read_reg_after_send: false,
+            last_fifo_pos: 0,
         }
     }
 
@@ -55,6 +67,10 @@ impl MmeInterpreter {
         self.ignore_exit_flag = false;
         self.pc = 0;
         self.last_run_hit_step_limit = false;
+        self.last_run_overflowed = false;
+        self.has_sent_method = false;
+        self.last_run_read_reg_after_send = false;
+        self.last_fifo_pos = 0;
     }
 
     #[inline(always)]
@@ -109,12 +125,15 @@ impl MmeInterpreter {
 
     #[inline(always)]
     fn send(&mut self, out_calls: &mut [MmeMethodCall], out_pos: &mut usize, value: i32) {
+        self.has_sent_method = true;
         if *out_pos < out_calls.len() {
             out_calls[*out_pos] = MmeMethodCall {
                 meth_addr: self.meth_addr as u32,
                 value,
             };
             *out_pos += 1;
+        } else {
+            self.last_run_overflowed = true;
         }
         self.meth_addr = self.meth_addr.wrapping_add(self.meth_incr);
     }
@@ -191,6 +210,9 @@ impl MmeInterpreter {
             }
             5 => {
                 // ReadImmediate
+                if self.has_sent_method {
+                    self.last_run_read_reg_after_send = true;
+                }
                 Self::read_gpu_reg(registers, self.get_gpr_a().wrapping_add(self.get_imm()))
             }
             _ => 0,
@@ -376,6 +398,7 @@ impl MmeInterpreter {
             if steps >= max_steps {
                 // Runaway macro: stop without running the exit delay slot.
                 self.last_run_hit_step_limit = true;
+                self.last_fifo_pos = fifo_pos;
                 return out_pos;
             }
             steps += 1;
@@ -406,7 +429,34 @@ impl MmeInterpreter {
             &mut out_pos,
         );
 
+        self.last_fifo_pos = fifo_pos;
         out_pos
+    }
+
+    /// Runs a macro and returns `(calls_emitted, fifo_words_consumed, status_flags)`.
+    ///
+    /// `status_flags` is a bitmask of [`MME_FLAG_OVERFLOW`], [`MME_FLAG_STEP_LIMIT`],
+    /// and [`MME_FLAG_READ_REG_AFTER_SEND`].
+    pub fn execute_v2(
+        &mut self,
+        code: &[i32],
+        arg0: i32,
+        fifo: &[i32],
+        registers: &[i32],
+        out_calls: &mut [MmeMethodCall],
+    ) -> (usize, usize, u32) {
+        let emitted = self.execute(code, arg0, fifo, registers, out_calls);
+        let mut flags = 0u32;
+        if self.last_run_overflowed {
+            flags |= MME_FLAG_OVERFLOW;
+        }
+        if self.last_run_hit_step_limit {
+            flags |= MME_FLAG_STEP_LIMIT;
+        }
+        if self.last_run_read_reg_after_send {
+            flags |= MME_FLAG_READ_REG_AFTER_SEND;
+        }
+        (emitted, self.last_fifo_pos, flags)
     }
 
     /// True if the most recent `execute*` call was stopped by the step budget rather than by

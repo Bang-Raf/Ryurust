@@ -1,4 +1,7 @@
-use crate::hasher::{pipeline_state_equals, pipeline_state_hash32, pipeline_state_hash64};
+use crate::hasher::{
+    pipeline_state_equals, pipeline_state_equals_segments, pipeline_state_hash32,
+    pipeline_state_hash32_segments, pipeline_state_hash64, pipeline_state_hash64_segments,
+};
 use crate::tracker::MaxwellStateTracker;
 use std::slice;
 
@@ -249,6 +252,136 @@ pub unsafe extern "C" fn ryu_maxwell_pipeline_equals(
     }
 }
 
+#[inline(always)]
+unsafe fn slice_or_empty<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if len == 0 {
+        Some(&[])
+    } else if ptr.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(ptr, len))
+    }
+}
+
+/// Computes a 64-bit hash over five active pipeline UID segments (`Id0..Id8` plus active
+/// slices), ignoring any trailing uninitialized/stale bytes in fixed inline arrays.
+///
+/// # Safety
+/// Every non-zero-length pointer must be non-null and readable for its stated byte length.
+#[allow(clippy::too_many_arguments)] // flat C ABI for 5 active PipelineUid slices
+#[no_mangle]
+pub unsafe extern "C" fn ryu_maxwell_pipeline_hash64_segments(
+    ids: *const u8,
+    ids_len: usize,
+    seg1: *const u8,
+    seg1_len: usize,
+    seg2: *const u8,
+    seg2_len: usize,
+    seg3: *const u8,
+    seg3_len: usize,
+    seg4: *const u8,
+    seg4_len: usize,
+) -> u64 {
+    let (Some(i), Some(s1), Some(s2), Some(s3), Some(s4)) = (
+        slice_or_empty(ids, ids_len),
+        slice_or_empty(seg1, seg1_len),
+        slice_or_empty(seg2, seg2_len),
+        slice_or_empty(seg3, seg3_len),
+        slice_or_empty(seg4, seg4_len),
+    ) else {
+        return 0;
+    };
+    pipeline_state_hash64_segments(i, s1, s2, s3, s4)
+}
+
+/// 32-bit folded variant of [`ryu_maxwell_pipeline_hash64_segments`].
+///
+/// # Safety
+/// Every non-zero-length pointer must be non-null and readable for its stated byte length.
+#[allow(clippy::too_many_arguments)] // flat C ABI for 5 active PipelineUid slices
+#[no_mangle]
+pub unsafe extern "C" fn ryu_maxwell_pipeline_hash32_segments(
+    ids: *const u8,
+    ids_len: usize,
+    seg1: *const u8,
+    seg1_len: usize,
+    seg2: *const u8,
+    seg2_len: usize,
+    seg3: *const u8,
+    seg3_len: usize,
+    seg4: *const u8,
+    seg4_len: usize,
+) -> i32 {
+    let (Some(i), Some(s1), Some(s2), Some(s3), Some(s4)) = (
+        slice_or_empty(ids, ids_len),
+        slice_or_empty(seg1, seg1_len),
+        slice_or_empty(seg2, seg2_len),
+        slice_or_empty(seg3, seg3_len),
+        slice_or_empty(seg4, seg4_len),
+    ) else {
+        return 0;
+    };
+    pipeline_state_hash32_segments(i, s1, s2, s3, s4)
+}
+
+/// Checks byte equality over five active pipeline UID segments (`Id0..Id8` plus active
+/// slices), ignoring trailing stale bytes.
+///
+/// # Safety
+/// Every non-zero-length pointer must be non-null and readable for its stated byte length.
+#[allow(clippy::too_many_arguments)] // flat C ABI for comparing 5 pairs of PipelineUid slices
+#[no_mangle]
+pub unsafe extern "C" fn ryu_maxwell_pipeline_equals_segments(
+    ids_a: *const u8,
+    ids_len: usize,
+    seg1_a: *const u8,
+    seg1_len: usize,
+    seg2_a: *const u8,
+    seg2_len: usize,
+    seg3_a: *const u8,
+    seg3_len: usize,
+    seg4_a: *const u8,
+    seg4_len: usize,
+    ids_b: *const u8,
+    seg1_b: *const u8,
+    seg2_b: *const u8,
+    seg3_b: *const u8,
+    seg4_b: *const u8,
+) -> i32 {
+    let (
+        Some(ia),
+        Some(ib),
+        Some(s1a),
+        Some(s1b),
+        Some(s2a),
+        Some(s2b),
+        Some(s3a),
+        Some(s3b),
+        Some(s4a),
+        Some(s4b),
+    ) = (
+        slice_or_empty(ids_a, ids_len),
+        slice_or_empty(ids_b, ids_len),
+        slice_or_empty(seg1_a, seg1_len),
+        slice_or_empty(seg1_b, seg1_len),
+        slice_or_empty(seg2_a, seg2_len),
+        slice_or_empty(seg2_b, seg2_len),
+        slice_or_empty(seg3_a, seg3_len),
+        slice_or_empty(seg3_b, seg3_len),
+        slice_or_empty(seg4_a, seg4_len),
+        slice_or_empty(seg4_b, seg4_len),
+    )
+    else {
+        return 0;
+    };
+
+    if pipeline_state_equals_segments(ia, ib, s1a, s1b, s2a, s2b, s3a, s3b, s4a, s4b) {
+        1
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +451,43 @@ mod tests {
                 0
             );
             assert_eq!(ryu_maxwell_pipeline_equals(ptr::null(), ptr::null(), 0), 0);
+
+            // Segmented hash/equality matches identical active prefixes cleanly.
+            let ids = [1u8; 72];
+            let s1 = [2u8; 16];
+            let h_a = ryu_maxwell_pipeline_hash64_segments(
+                ids.as_ptr(),
+                ids.len(),
+                s1.as_ptr(),
+                s1.len(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+            );
+            assert_ne!(h_a, 0);
+            assert_eq!(
+                ryu_maxwell_pipeline_equals_segments(
+                    ids.as_ptr(),
+                    ids.len(),
+                    s1.as_ptr(),
+                    s1.len(),
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    ids.as_ptr(),
+                    s1.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                ),
+                1
+            );
         }
     }
 }

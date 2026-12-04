@@ -1,0 +1,34 @@
+# All 31 safe Ryurust native libraries wired into the Ryubing integration patch.
+# Used for full all-library experimental runs (RYURUST_MODE=all) and export checks.
+# Note: ryu_shader_transpiler is excluded (incomplete SPIR-V stub prototype, not live-wired).
+ryu_audio_dsp
+ryu_audio_fx
+ryu_audio_mixer
+ryu_audio_resampler
+ryu_buffer_diff
+ryu_common_hash
+ryu_gal_queue
+ryu_gpu_gpfifo
+ryu_host1x_syncpoint
+ryu_interval_tree
+ryu_ipc_parser
+ryu_jit_regalloc
+ryu_kernel_scheduler
+ryu_kernel_sync
+ryu_maxwell_state
+ryu_memory_pagetable
+ryu_memory_tracking
+ryu_motion_fusion
+ryu_pixel_converter
+ryu_romfs_indexer
+ryu_shader_cache
+ryu_storage_fs
+ryu_surfaceflinger_queue
+ryu_tegra_mme
+ryu_tegra_swizzle
+ryu_texture_astc
+ryu_texture_bcn
+ryu_texture_matcher
+ryu_video_nvdec
+ryu_video_vic
+ryu_vulkan_descriptors

@@ -64,6 +64,88 @@ pub unsafe extern "C" fn ryu_shader_cache_parse_entries(
     }
 }
 
+/// Parses 8-byte `u64` data offsets from a Ryubing `TOCS` (shared.toc) buffer.
+///
+/// # Safety
+/// `data` must be null or readable for `len` bytes; `out_offsets` must be null or
+/// writable for `max_entries` `u64`s.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_shader_cache_parse_shared_toc(
+    data: *const u8,
+    len: usize,
+    out_offsets: *mut u64,
+    max_entries: usize,
+) -> i32 {
+    if data.is_null() || out_offsets.is_null() || max_entries == 0 {
+        return -1;
+    }
+
+    let slice = slice::from_raw_parts(data, len);
+    let out_slice = slice::from_raw_parts_mut(out_offsets, max_entries);
+
+    match parse_shared_toc_offsets(slice, out_slice) {
+        Ok(count) => count as i32,
+        Err(TocError::InvalidMagic) => -2,
+        Err(TocError::UnsupportedVersion) => -3,
+        Err(_) => -1,
+    }
+}
+
+/// Validates a Ryubing guest shader cache (`TOCG`, v1.1) header.
+///
+/// # Safety
+/// `data` must be null or readable for `len` bytes; `out_header` may be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_shader_cache_validate_guest_toc(
+    data: *const u8,
+    len: usize,
+    out_header: *mut TocGuestHeader,
+) -> i32 {
+    if data.is_null() || len < 32 {
+        return -1;
+    }
+
+    let slice = slice::from_raw_parts(data, len);
+    match validate_guest_toc(slice) {
+        Ok(header) => {
+            if !out_header.is_null() {
+                *out_header = header;
+            }
+            0
+        }
+        Err(TocError::InvalidMagic) => -2,
+        Err(TocError::UnsupportedVersion) => -3,
+        Err(_) => -4,
+    }
+}
+
+/// Parses 16-byte `TocGuestEntry` records from a Ryubing `TOCG` (v1.1) buffer.
+///
+/// # Safety
+/// `data` must be null or readable for `len` bytes; `out_entries` must be null or
+/// writable for `max_entries` `TocGuestEntry` items.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_shader_cache_parse_guest_toc(
+    data: *const u8,
+    len: usize,
+    out_entries: *mut TocGuestEntry,
+    max_entries: usize,
+) -> i32 {
+    if data.is_null() || out_entries.is_null() || max_entries == 0 {
+        return -1;
+    }
+
+    let slice = slice::from_raw_parts(data, len);
+    let out_slice = slice::from_raw_parts_mut(out_entries, max_entries);
+
+    match parse_guest_toc_entries(slice, out_slice) {
+        Ok(count) => count as i32,
+        Err(TocError::InvalidMagic) => -2,
+        Err(TocError::UnsupportedVersion) => -3,
+        Err(_) => -1,
+    }
+}
+
 /// # Safety
 /// `src` must be null or readable for `src_len` bytes and `dst` null or writable for
 /// `dst_cap` bytes, without overlap. `out_uncompressed_len` may be null, otherwise it
@@ -155,6 +237,31 @@ mod tests {
             );
             assert_eq!(len, 7);
             assert_eq!(ryu_shader_cache_crc32(ptr::null(), 64), 0);
+
+            // Verify TOCS 8B offset parsing and TOCG v1.1 parsing.
+            let mut tocs = vec![0u8; 48];
+            tocs[0..4].copy_from_slice(&TOCS_MAGIC.to_le_bytes());
+            tocs[4..8].copy_from_slice(&FILE_FORMAT_VERSION_PACKED.to_le_bytes());
+            tocs[32..40].copy_from_slice(&0x1000u64.to_le_bytes());
+            tocs[40..48].copy_from_slice(&0x2400u64.to_le_bytes());
+            let mut offs = [0u64; 4];
+            assert_eq!(ryu_shader_cache_parse_shared_toc(tocs.as_ptr(), tocs.len(), offs.as_mut_ptr(), 4), 2);
+            assert_eq!(&offs[..2], &[0x1000, 0x2400]);
+
+            let mut tocg = vec![0u8; 48];
+            tocg[0..4].copy_from_slice(&TOCG_MAGIC.to_le_bytes());
+            tocg[4..8].copy_from_slice(&GUEST_FILE_FORMAT_VERSION_PACKED.to_le_bytes());
+            tocg[12..16].copy_from_slice(&1u32.to_le_bytes());
+            tocg[32..36].copy_from_slice(&64u32.to_le_bytes());
+            tocg[36..40].copy_from_slice(&128u32.to_le_bytes());
+            tocg[40..44].copy_from_slice(&16u32.to_le_bytes());
+            tocg[44..48].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+            let mut gh = TocGuestHeader::default();
+            assert_eq!(ryu_shader_cache_validate_guest_toc(tocg.as_ptr(), tocg.len(), &mut gh), 0);
+            assert_eq!(gh.modifications_count, 1);
+            let mut gentries = [TocGuestEntry::default(); 2];
+            assert_eq!(ryu_shader_cache_parse_guest_toc(tocg.as_ptr(), tocg.len(), gentries.as_mut_ptr(), 2), 1);
+            assert_eq!(gentries[0], TocGuestEntry { offset: 64, code_size: 128, cb1_data_size: 16, hash: 0xDEAD_BEEF });
         }
     }
 }

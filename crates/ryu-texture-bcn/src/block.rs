@@ -104,6 +104,7 @@ impl RgbaColor8 {
 }
 
 /// A decoded texel that can be stored little-endian into a byte buffer.
+#[cfg_attr(target_endian = "little", allow(dead_code))]
 pub(crate) trait TexelLe: Copy {
     const SIZE: usize;
     fn store(self, out: &mut [u8]);
@@ -137,9 +138,23 @@ pub(crate) fn store_tile<T: TexelLe>(
     bw: usize,
     bh: usize,
 ) {
+    let row_bytes = bw * T::SIZE;
+    // SAFETY: `T` is `u16`/`u32`/`u64` (plain little-endian integers on x86_64/aarch64);
+    // copying `row_bytes` directly from `tile` avoids per-texel loops on full 4x4 blocks.
+    #[cfg(target_endian = "little")]
+    unsafe {
+        let tile_bytes = std::slice::from_raw_parts(tile.as_ptr() as *const u8, 16 * T::SIZE);
+        for ty in 0..bh {
+            let start = ((y_base + ty) * stride_texels + x_base) * T::SIZE;
+            let src_off = ty * 4 * T::SIZE;
+            dst[start..start + row_bytes].copy_from_slice(&tile_bytes[src_off..src_off + row_bytes]);
+        }
+    }
+
+    #[cfg(not(target_endian = "little"))]
     for ty in 0..bh {
         let start = ((y_base + ty) * stride_texels + x_base) * T::SIZE;
-        let row = &mut dst[start..start + bw * T::SIZE];
+        let row = &mut dst[start..start + row_bytes];
         let tile_row = &tile[ty * 4..ty * 4 + bw];
         for (out, &texel) in row.chunks_exact_mut(T::SIZE).zip(tile_row) {
             texel.store(out);

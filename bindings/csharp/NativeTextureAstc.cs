@@ -1,131 +1,76 @@
-using Ryujinx.Common.Logging;
+using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 
 namespace Ryujinx.Graphics.Texture.Astc
 {
-    /// <summary>
-    /// ASTC to RGBA8 decoding in the native <c>ryu_texture_astc</c> library. Its output is
-    /// byte-identical to <see cref="AstcDecoder"/> (checked by golden tests against this C#
-    /// decoder) and it is about 1.6-2x faster.
-    /// </summary>
     public static unsafe class NativeTextureAstc
     {
         private const string LibraryName = "ryu_texture_astc";
+        internal const bool DefaultOptimal = true;
 
-        private delegate uint VersionFn();
-        private delegate int DecodeFn(byte* input, nuint inputLen, byte* output, nuint outputLen,
-            int blockWidth, int blockHeight, int width, int height, int depth, int levels, int layers);
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int, int, int, int, int, nuint> _querySize;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, uint*, int, int, int> _decompressBlock;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int> _decodeSeq;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int> _decodeParallel;
 
-        private static readonly VersionFn _version;
-        private static readonly DecodeFn _decodeParallel;
-
+        private static readonly bool _loaded;
         private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
         private static string _loadedFrom;
         private static string _loadFailure;
         private static readonly List<string> _missingExports = [];
 
-        public static bool IsAvailable => _isAvailable;
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+
+        public const int StatusUnavailable = -100;
 
         static NativeTextureAstc()
         {
+            uint? version = null;
             try
             {
-                IntPtr handle = LoadNativeLibrary();
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
                 if (handle != IntPtr.Zero)
                 {
-                    _version = GetExport<VersionFn>(handle, "ryu_texture_astc_version");
-                    _decodeParallel = GetExport<DecodeFn>(handle, "ryu_astc_decode_to_rgba8_parallel");
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_texture_astc_version");
+                    _querySize = (delegate* unmanaged[Cdecl, SuppressGCTransition]<int, int, int, int, int, nuint>)GetExportPtr(handle, "ryu_astc_query_decompressed_size");
+                    _decompressBlock = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, uint*, int, int, int>)GetExportPtr(handle, "ryu_astc_decompress_block");
+                    _decodeSeq = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_astc_decode_to_rgba8");
+                    _decodeParallel = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_astc_decode_to_rgba8_parallel");
 
-                    _isAvailable = _version != null && _decodeParallel != null && _version() >= 0x00010000;
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _querySize != null
+                        && _decompressBlock != null
+                        && _decodeSeq != null
+                        && _decodeParallel != null
+                        && version >= 0x00010000;
                 }
             }
             catch (Exception e)
             {
-                _isAvailable = false;
+                _loaded = false;
                 _loadFailure = e.Message;
             }
 
-            LogLoadResult();
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
         }
 
-        private static IntPtr LoadNativeLibrary()
-        {
-            string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
-            string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
-            string fileName = $"{prefix}{LibraryName}{ext}";
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] probePaths = [
-                Path.Combine(baseDir, fileName),
-                Path.Combine(baseDir, "lib", fileName),
-                Path.Combine(baseDir, "runtimes", "linux-x64", "native", fileName),
-                Path.Combine(baseDir, "..", "linux_test_suite", "lib", fileName),
-                Path.Combine(baseDir, "..", "crates", "target", "release", fileName),
-                fileName
-            ];
+        public static nuint QueryDecompressedSize(int width, int height, int depth, int levels, int layers) =>
+            IsAvailable ? _querySize(width, height, depth, levels, layers) : 0;
 
-            foreach (string path in probePaths)
-            {
-                if (File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr h))
-                {
-                    _loadedFrom = path;
-                    return h;
-                }
-            }
-
-            if (NativeLibrary.TryLoad(LibraryName, Assembly.GetExecutingAssembly(), null, out IntPtr defaultHandle))
-            {
-                _loadedFrom = $"{LibraryName} (system library path)";
-                return defaultHandle;
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static T GetExport<T>(IntPtr handle, string name) where T : Delegate
-        {
-            if (NativeLibrary.TryGetExport(handle, name, out IntPtr address))
-            {
-                return Marshal.GetDelegateForFunctionPointer<T>(address);
-            }
-            _missingExports.Add(name);
-            return null;
-        }
-
-        private static void LogLoadResult()
-        {
-            if (_isAvailable)
-            {
-                uint version = _version();
-                string missing = _missingExports.Count == 0 ? string.Empty : $" (missing exports: {string.Join(", ", _missingExports)})";
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: using native {LibraryName} {version >> 16}.{version & 0xFFFF} from {_loadedFrom}{missing}");
-            }
-            else if (_loadedFrom == null && _loadFailure == null)
-            {
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: {LibraryName} not found, using the C# implementation");
-            }
-            else
-            {
-                string reason = _loadFailure
-                    ?? (_missingExports.Count != 0 ? $"missing exports: {string.Join(", ", _missingExports)}" : "version too old");
-                Logger.Warning?.Print(LogClass.Application, $"Ryurust: {LibraryName} found at {_loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
-            }
-        }
-
-        /// <summary>Returned by <see cref="DecodeToRgba8"/> when the native library is not usable.</summary>
-        public const int StatusUnavailable = -100;
-
-        /// <summary>
-        /// Decodes a whole texture (all levels and layers) on all cores. Returns the native
-        /// status: 0 when every block decoded; 1 when the output was fully written but some
-        /// block was invalid (texels zero, as in C#) or, with nothing written, when the input
-        /// or output is too short; -1 / -2 for bad arguments; <see cref="StatusUnavailable"/>
-        /// when the library is missing.
-        /// </summary>
         public static int DecodeToRgba8(
             ReadOnlySpan<byte> data,
             Span<byte> output,
@@ -137,16 +82,19 @@ namespace Ryujinx.Graphics.Texture.Astc
             int levels,
             int layers)
         {
-            if (!_isAvailable || data.IsEmpty || output.IsEmpty)
+            if (!IsAvailable || data.IsEmpty || output.IsEmpty)
             {
                 return StatusUnavailable;
             }
 
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            int blocks = ((width + blockWidth - 1) / blockWidth) * ((height + blockHeight - 1) / blockHeight) * Math.Max(1, depth) * Math.Max(1, layers);
             fixed (byte* pIn = data)
             fixed (byte* pOut = output)
             {
-                return _decodeParallel(pIn, (nuint)data.Length, pOut, (nuint)output.Length,
-                    blockWidth, blockHeight, width, height, depth, levels, layers);
+                return blocks >= 64
+                    ? _decodeParallel(pIn, (nuint)data.Length, pOut, (nuint)output.Length, blockWidth, blockHeight, width, height, depth, levels, layers)
+                    : _decodeSeq(pIn, (nuint)data.Length, pOut, (nuint)output.Length, blockWidth, blockHeight, width, height, depth, levels, layers);
             }
         }
     }

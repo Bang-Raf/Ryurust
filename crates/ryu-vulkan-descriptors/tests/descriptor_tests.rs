@@ -225,7 +225,17 @@ fn test_filter_images_capacity_smaller_than_dirty_keeps_rest_dirty() {
     let n = state.filter_redundant_images(SET_TEXTURE, &mut idx, &mut infos);
     assert_eq!(n, 2);
     assert_eq!(&idx[..2], &[200, 319]);
-    assert_eq!(state.dirty_textures, [0; 5]);
+    assert_eq!(state.dirty_textures, [0; 10]);
+
+    // Boundary tests for expanded regular+buffer binding indices (320..639, 80..159).
+    assert!(state.update_image(SET_TEXTURE, 639, 10, 20, 1));
+    assert_eq!(state.dirty_textures[9], 1u64 << (639 - 576));
+    assert!(!state.update_image(SET_TEXTURE, 640, 10, 20, 1));
+    assert!(state.update_image(SET_IMAGE, 159, 11, 21, 2));
+    assert_eq!(state.dirty_images[2], 1u64 << (159 - 128));
+    assert!(!state.update_image(SET_IMAGE, 160, 11, 21, 2));
+    state.commit_all(SET_TEXTURE);
+    state.commit_all(SET_IMAGE);
 
     // Zero-capacity output emits nothing and loses nothing.
     assert!(state.update_image(SET_IMAGE, 5, 1, 2, 3));

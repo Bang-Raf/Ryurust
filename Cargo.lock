@@ -619,6 +619,9 @@ dependencies = [
 [[package]]
 name = "ryu-texture-bcn"
 version = "0.1.2"
+dependencies = [
+ "rayon",
+]
 
 [[package]]
 name = "ryu-texture-matcher"

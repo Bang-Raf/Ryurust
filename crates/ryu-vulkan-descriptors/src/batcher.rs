@@ -74,10 +74,10 @@ pub struct RyuDescriptorState {
     pub committed_textures: [RyuDescriptorImageInfo; MAX_TEXTURE_BINDINGS],
     pub committed_images: [RyuDescriptorImageInfo; MAX_IMAGE_BINDINGS],
 
-    pub dirty_uniform: [u64; 2],  // 128 bits
-    pub dirty_storage: [u64; 2],  // 128 bits
-    pub dirty_textures: [u64; 5], // 320 bits
-    pub dirty_images: [u64; 2],   // 128 bits
+    pub dirty_uniform: [u64; 2],   // 128 bits
+    pub dirty_storage: [u64; 2],   // 128 bits
+    pub dirty_textures: [u64; 10], // 640 bits
+    pub dirty_images: [u64; 3],    // 192 bits
 }
 
 impl Default for RyuDescriptorState {
@@ -101,8 +101,8 @@ impl RyuDescriptorState {
 
             dirty_uniform: [0; 2],
             dirty_storage: [0; 2],
-            dirty_textures: [0; 5],
-            dirty_images: [0; 2],
+            dirty_textures: [0; 10],
+            dirty_images: [0; 3],
         }
     }
 
@@ -125,8 +125,8 @@ impl RyuDescriptorState {
 
         self.dirty_uniform = [0; 2];
         self.dirty_storage = [0; 2];
-        self.dirty_textures = [0; 5];
-        self.dirty_images = [0; 2];
+        self.dirty_textures = [0; 10];
+        self.dirty_images = [0; 3];
     }
 
     #[inline]
@@ -351,11 +351,11 @@ impl RyuDescriptorState {
             }
             SET_TEXTURE => {
                 self.committed_textures.copy_from_slice(&self.textures);
-                self.dirty_textures = [0; 5];
+                self.dirty_textures = [0; 10];
             }
             SET_IMAGE => {
                 self.committed_images.copy_from_slice(&self.images);
-                self.dirty_images = [0; 2];
+                self.dirty_images = [0; 3];
             }
             _ => {}
         }

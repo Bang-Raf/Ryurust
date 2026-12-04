@@ -81,11 +81,24 @@ fn interpolate(
     let inv_weight = 64 - weight as i32;
     let w = weight as i32;
 
-    RgbaColor32 {
-        r: (color1.r * inv_weight + color2.r * w + 32) >> 6,
-        g: (color1.g * inv_weight + color2.g * w + 32) >> 6,
-        b: (color1.b * inv_weight + color2.b * w + 32) >> 6,
-        a: (color1.a * inv_weight + color2.a * w + 32) >> 6,
+    // Match C# `RgbaColor32 >> 6` which uses `Sse2.ShiftRightLogical` (unsigned >> 6) on x86_64.
+    #[cfg(target_arch = "x86_64")]
+    {
+        RgbaColor32 {
+            r: (((color1.r * inv_weight + color2.r * w + 32) as u32) >> 6) as i32,
+            g: (((color1.g * inv_weight + color2.g * w + 32) as u32) >> 6) as i32,
+            b: (((color1.b * inv_weight + color2.b * w + 32) as u32) >> 6) as i32,
+            a: (((color1.a * inv_weight + color2.a * w + 32) as u32) >> 6) as i32,
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        RgbaColor32 {
+            r: (color1.r * inv_weight + color2.r * w + 32) >> 6,
+            g: (color1.g * inv_weight + color2.g * w + 32) >> 6,
+            b: (color1.b * inv_weight + color2.b * w + 32) >> 6,
+            a: (color1.a * inv_weight + color2.a * w + 32) >> 6,
+        }
     }
 }
 pub fn decode_end_points(
@@ -757,6 +770,17 @@ pub fn decode_end_points(
 }
 
 pub fn decode_bc6h_block(block: Block, output: &mut [u64; 16], signed: bool) {
+    decode_bc6h_block_cropped(block, output, 4, 4, signed);
+}
+
+#[inline(always)]
+fn decode_bc6h_block_cropped(
+    block: Block,
+    output: &mut [u64; 16],
+    bw: usize,
+    bh: usize,
+    signed: bool,
+) {
     let mut mode = (block.low & 3) as usize;
     if (mode & 2) != 0 {
         mode = (block.low & 0x1f) as usize;
@@ -793,21 +817,24 @@ pub fn decode_bc6h_block(block: Block, output: &mut [u64; 16], signed: bool) {
 
     let index_mask = (1u64 << index_bit_count) - 1;
 
-    for i in 0..16 {
-        let index = (indices & index_mask) as usize;
-        let end_point_base = (PARTITION_TABLE[subset_count - 1][partition][i] as usize) << 1;
+    for ty in 0..bh {
+        for tx in 0..bw {
+            let i = ty * 4 + tx;
+            let index = (indices & index_mask) as usize;
+            let end_point_base = (PARTITION_TABLE[subset_count - 1][partition][i] as usize) << 1;
 
-        let color1 = endpoints[end_point_base];
-        let color2 = endpoints[end_point_base + 1];
+            let color1 = endpoints[end_point_base];
+            let color2 = endpoints[end_point_base + 1];
 
-        let color = interpolate(color1, color2, index, index_bit_count);
+            let color = interpolate(color1, color2, index, index_bit_count);
 
-        output[i] = (finish_unquantize(color.r, signed) as u64)
-            | ((finish_unquantize(color.g, signed) as u64) << 16)
-            | ((finish_unquantize(color.b, signed) as u64) << 32)
-            | ((HALF_ONE as u64) << 48);
+            output[i] = (finish_unquantize(color.r, signed) as u64)
+                | ((finish_unquantize(color.g, signed) as u64) << 16)
+                | ((finish_unquantize(color.b, signed) as u64) << 32)
+                | ((HALF_ONE as u64) << 48);
 
-        indices >>= index_bit_count;
+            indices >>= index_bit_count;
+        }
     }
 }
 
@@ -823,8 +850,14 @@ pub fn decode_bc6h_surface(
     }
     let blocks_x = width.div_ceil(4);
     let blocks_y = height.div_ceil(4);
-    let expected_src = blocks_x * blocks_y * 16;
-    let expected_dst = width * height * 8;
+    let expected_src = blocks_x
+        .checked_mul(blocks_y)
+        .and_then(|b| b.checked_mul(16))
+        .ok_or("Dimension overflow")?;
+    let expected_dst = width
+        .checked_mul(height)
+        .and_then(|p| p.checked_mul(8))
+        .ok_or("Dimension overflow")?;
     if src.len() < expected_src {
         return Err("Source buffer too small");
     }
@@ -851,4 +884,130 @@ pub fn decode_bc6h_surface(
         }
     }
     Ok(())
+}
+
+/// Decodes BC6H surface matching Ryubing `BC6Decoder.cs` on partial edge blocks (`bw < 4 || bh < 4`).
+pub fn decode_bc6h_surface_compat(
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    height: usize,
+    signed: bool,
+) -> Result<(), &'static str> {
+    if width == 0 || height == 0 {
+        return Ok(());
+    }
+    let blocks_x = width.div_ceil(4);
+    let blocks_y = height.div_ceil(4);
+    let expected_src = blocks_x
+        .checked_mul(blocks_y)
+        .and_then(|b| b.checked_mul(16))
+        .ok_or("Dimension overflow")?;
+    let expected_dst = width
+        .checked_mul(height)
+        .and_then(|p| p.checked_mul(8))
+        .ok_or("Dimension overflow")?;
+    if src.len() < expected_src {
+        return Err("Source buffer too small");
+    }
+    if dst.len() < expected_dst {
+        return Err("Destination buffer too small");
+    }
+
+    #[cfg(feature = "parallel")]
+    if blocks_x * blocks_y >= 1024 {
+        use rayon::prelude::*;
+        let row_src_bytes = blocks_x * 16;
+        let row_dst_bytes = width * 4 * 8;
+        dst[..expected_dst]
+            .par_chunks_mut(row_dst_bytes)
+            .enumerate()
+            .for_each(|(by, dst_band)| {
+                let y_base = by * 4;
+                let bh = (height - y_base).min(4);
+                let src_row = &src[by * row_src_bytes..(by + 1) * row_src_bytes];
+                let mut tile = [0u64; 16];
+                for bx in 0..blocks_x {
+                    let x_base = bx * 4;
+                    let bw = (width - x_base).min(4);
+                    let block = Block::from_slice(&src_row[bx * 16..bx * 16 + 16]);
+                    decode_bc6h_block(block, &mut tile, signed);
+                    store_tile(dst_band, &tile, width, x_base, 0, bw, bh);
+                }
+            });
+        return Ok(());
+    }
+
+    let mut tile = [0u64; 16];
+    let mut src_offset = 0;
+    for by in 0..blocks_y {
+        let y_base = by * 4;
+        let bh = (height - y_base).min(4);
+        for bx in 0..blocks_x {
+            let x_base = bx * 4;
+            let bw = (width - x_base).min(4);
+            let block = Block::from_slice(&src[src_offset..src_offset + 16]);
+            src_offset += 16;
+            decode_bc6h_block_cropped(block, &mut tile, bw, bh, signed);
+            store_tile(dst, &tile, width, x_base, y_base, bw, bh);
+        }
+    }
+    Ok(())
+}
+
+pub fn decode_bc6h_surface_parallel(
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    height: usize,
+    signed: bool,
+) -> Result<(), &'static str> {
+    #[cfg(feature = "parallel")]
+    {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let blocks_x = width.div_ceil(4);
+        let blocks_y = height.div_ceil(4);
+        if blocks_x * blocks_y < 1024 {
+            return decode_bc6h_surface(src, dst, width, height, signed);
+        }
+        let expected_src = blocks_x
+            .checked_mul(blocks_y)
+            .and_then(|b| b.checked_mul(16))
+            .ok_or("Dimension overflow")?;
+        let expected_dst = width
+            .checked_mul(height)
+            .and_then(|p| p.checked_mul(8))
+            .ok_or("Dimension overflow")?;
+        if src.len() < expected_src {
+            return Err("Source buffer too small");
+        }
+        if dst.len() < expected_dst {
+            return Err("Destination buffer too small");
+        }
+
+        use rayon::prelude::*;
+        let row_src_bytes = blocks_x * 16;
+        let row_dst_bytes = width * 4 * 8;
+        dst[..expected_dst]
+            .par_chunks_mut(row_dst_bytes)
+            .enumerate()
+            .for_each(|(by, dst_band)| {
+                let y_base = by * 4;
+                let bh = (height - y_base).min(4);
+                let src_row = &src[by * row_src_bytes..(by + 1) * row_src_bytes];
+                let mut tile = [0u64; 16];
+                for bx in 0..blocks_x {
+                    let x_base = bx * 4;
+                    let bw = (width - x_base).min(4);
+                    let block = Block::from_slice(&src_row[bx * 16..bx * 16 + 16]);
+                    decode_bc6h_block(block, &mut tile, signed);
+                    store_tile(dst_band, &tile, width, x_base, 0, bw, bh);
+                }
+            });
+        Ok(())
+    }
+    #[cfg(not(feature = "parallel"))]
+    decode_bc6h_surface(src, dst, width, height, signed)
 }

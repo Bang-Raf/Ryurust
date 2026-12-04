@@ -72,6 +72,36 @@ pub fn process_biquad_filter(
     state.state1 = s1;
 }
 
+/// In-place version of [`process_biquad_filter`] when input and output share one buffer.
+#[inline]
+pub fn process_biquad_filter_in_place(
+    param: &BiquadFilterParameter,
+    state: &mut BiquadFilterState,
+    buffer: &mut [f32],
+    sample_count: usize,
+) {
+    let a0 = param.numerator[0];
+    let a1 = param.numerator[1];
+    let a2 = param.numerator[2];
+    let b1 = param.denominator[0];
+    let b2 = param.denominator[1];
+
+    let mut s0 = state.state0;
+    let mut s1 = state.state1;
+    let len = sample_count.min(buffer.len());
+
+    for val in buffer[..len].iter_mut() {
+        let input = *val;
+        let output = input * a0 + s0;
+        s0 = input * a1 + output * b1 + s1;
+        s1 = input * a2 + output * b2;
+        *val = output;
+    }
+
+    state.state0 = s0;
+    state.state1 = s1;
+}
+
 /// Apply a single biquad filter and mix the result into output buffer (Direct Form 1).
 /// 100% bit-identical to `BiquadFilterHelper.ProcessBiquadFilterAndMix`.
 #[inline]
@@ -108,6 +138,43 @@ pub fn process_biquad_filter_and_mix(
         s2 = output;
 
         output_buffer[i] += multiply_round_up(output, volume);
+    }
+
+    state.state0 = s0;
+    state.state1 = s1;
+    state.state2 = s2;
+    state.state3 = s3;
+}
+
+/// In-place version of [`process_biquad_filter_and_mix`].
+#[inline]
+pub fn process_biquad_filter_and_mix_in_place(
+    param: &BiquadFilterParameter,
+    state: &mut BiquadFilterState,
+    buffer: &mut [f32],
+    sample_count: usize,
+    volume: f32,
+) {
+    let a0 = param.numerator[0];
+    let a1 = param.numerator[1];
+    let a2 = param.numerator[2];
+    let b1 = param.denominator[0];
+    let b2 = param.denominator[1];
+
+    let mut s0 = state.state0;
+    let mut s1 = state.state1;
+    let mut s2 = state.state2;
+    let mut s3 = state.state3;
+    let len = sample_count.min(buffer.len());
+
+    for val in buffer[..len].iter_mut() {
+        let input = *val;
+        let output = input * a0 + s0 * a1 + s1 * a2 + s2 * b1 + s3 * b2;
+        s1 = s0;
+        s0 = input;
+        s3 = s2;
+        s2 = output;
+        *val += multiply_round_up(output, volume);
     }
 
     state.state0 = s0;
@@ -155,6 +222,49 @@ pub fn process_biquad_filter_and_mix_ramp(
 
         mix_state = multiply_round_up(output, volume);
         output_buffer[i] += mix_state;
+        volume += ramp;
+    }
+
+    state.state0 = s0;
+    state.state1 = s1;
+    state.state2 = s2;
+    state.state3 = s3;
+
+    mix_state
+}
+
+/// In-place version of [`process_biquad_filter_and_mix_ramp`].
+#[inline]
+pub fn process_biquad_filter_and_mix_ramp_in_place(
+    param: &BiquadFilterParameter,
+    state: &mut BiquadFilterState,
+    buffer: &mut [f32],
+    sample_count: usize,
+    mut volume: f32,
+    ramp: f32,
+) -> f32 {
+    let a0 = param.numerator[0];
+    let a1 = param.numerator[1];
+    let a2 = param.numerator[2];
+    let b1 = param.denominator[0];
+    let b2 = param.denominator[1];
+
+    let mut s0 = state.state0;
+    let mut s1 = state.state1;
+    let mut s2 = state.state2;
+    let mut s3 = state.state3;
+    let len = sample_count.min(buffer.len());
+    let mut mix_state = 0.0f32;
+
+    for val in buffer[..len].iter_mut() {
+        let input = *val;
+        let output = input * a0 + s0 * a1 + s1 * a2 + s2 * b1 + s3 * b2;
+        s1 = s0;
+        s0 = input;
+        s3 = s2;
+        s2 = output;
+        mix_state = multiply_round_up(output, volume);
+        *val += mix_state;
         volume += ramp;
     }
 

@@ -1,3 +1,6 @@
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
+
 #[inline(always)]
 fn round_half_to_even(val: f32) -> f32 {
     val.round_ties_even()
@@ -19,8 +22,8 @@ pub(crate) trait SampleIo {
 
 /// Distinct output and input buffers; length is the shorter of the two.
 pub(crate) struct Split<'a> {
-    output: &'a mut [f32],
-    input: &'a [f32],
+    pub(crate) output: &'a mut [f32],
+    pub(crate) input: &'a [f32],
 }
 
 impl<'a> Split<'a> {
@@ -85,13 +88,13 @@ pub fn copy_buffer(output: &mut [f32], input: &[f32]) {
 /// i.e. round half to even).
 #[inline]
 pub fn mix(output: &mut [f32], input: &[f32], volume: f32) {
-    mix_io(&mut Split::new(output, input), volume);
+    mix_fast(output, Some(input), volume, false);
 }
 
 /// [`mix`] with `buffer` as both input and output (`buffer[i] += round(buffer[i] * volume)`).
 #[inline]
 pub fn mix_in_place(buffer: &mut [f32], volume: f32) {
-    mix_io(&mut InPlace(buffer), volume);
+    mix_fast(buffer, None, volume, false);
 }
 
 #[inline(always)]
@@ -99,6 +102,155 @@ pub(crate) fn mix_io<I: SampleIo>(io: &mut I, volume: f32) {
     for i in 0..io.len() {
         let v = round_half_to_even(io.input(i) * volume);
         *io.output(i) += v;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn mix_avx_ptrs(out_ptr: *mut f32, in_ptr: *const f32, count: usize, volume: f32, ceil_vec: bool) {
+    let chunks = count / 8;
+    let v_vol = _mm256_set1_ps(volume);
+    let mut offset = 0usize;
+    for _ in 0..chunks {
+        let v_in = _mm256_loadu_ps(in_ptr.add(offset));
+        let v_out = _mm256_loadu_ps(out_ptr.add(offset));
+        let v_mul = _mm256_mul_ps(v_in, v_vol);
+        let v_rnd = if ceil_vec {
+            _mm256_ceil_ps(v_mul)
+        } else {
+            _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v_mul)
+        };
+        _mm256_storeu_ps(out_ptr.add(offset), _mm256_add_ps(v_out, v_rnd));
+        offset += 8;
+    }
+    for i in offset..count {
+        *out_ptr.add(i) += round_half_to_even(*in_ptr.add(i) * volume);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn volume_avx_ptrs(out_ptr: *mut f32, in_ptr: *const f32, count: usize, volume: f32, ceil_vec: bool) {
+    let chunks = count / 8;
+    let v_vol = _mm256_set1_ps(volume);
+    let mut offset = 0usize;
+    for _ in 0..chunks {
+        let v_in = _mm256_loadu_ps(in_ptr.add(offset));
+        let v_mul = _mm256_mul_ps(v_in, v_vol);
+        let v_rnd = if ceil_vec {
+            _mm256_ceil_ps(v_mul)
+        } else {
+            _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v_mul)
+        };
+        _mm256_storeu_ps(out_ptr.add(offset), v_rnd);
+        offset += 8;
+    }
+    for i in offset..count {
+        *out_ptr.add(i) = round_half_to_even(*in_ptr.add(i) * volume);
+    }
+}
+
+/// Fast SIMD `mix` over raw buffers (either disjoint or `out == inp`), with optional C# AVX `Ceiling` parity.
+pub(crate) fn mix_fast(out: &mut [f32], inp: Option<&[f32]>, volume: f32, ceil_vec: bool) {
+    let count = match inp {
+        Some(s) => out.len().min(s.len()),
+        None => out.len(),
+    };
+    if count == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx") {
+        let out_ptr = out.as_mut_ptr();
+        let in_ptr = match inp {
+            Some(s) => s.as_ptr(),
+            None => out_ptr.cast_const(),
+        };
+        // SAFETY: AVX is detected and pointers are valid for `count` floats; `mix_avx_ptrs` reads before writing per chunk.
+        unsafe {
+            mix_avx_ptrs(out_ptr, in_ptr, count, volume, ceil_vec);
+        }
+        return;
+    }
+    match inp {
+        Some(s) => {
+            if ceil_vec {
+                let vec_end = count / 4 * 4;
+                for i in 0..vec_end {
+                    out[i] += (s[i] * volume).ceil();
+                }
+                for i in vec_end..count {
+                    out[i] += round_half_to_even(s[i] * volume);
+                }
+            } else {
+                mix_io(&mut Split::new(out, s), volume);
+            }
+        }
+        None => {
+            if ceil_vec {
+                let vec_end = count / 4 * 4;
+                for v in out[..vec_end].iter_mut() {
+                    *v += (*v * volume).ceil();
+                }
+                for v in out[vec_end..count].iter_mut() {
+                    *v += round_half_to_even(*v * volume);
+                }
+            } else {
+                mix_io(&mut InPlace(out), volume);
+            }
+        }
+    }
+}
+
+/// Fast SIMD `volume` over raw buffers (either disjoint or `out == inp`), with optional C# AVX `Ceiling` parity.
+pub(crate) fn volume_fast(out: &mut [f32], inp: Option<&[f32]>, volume: f32, ceil_vec: bool) {
+    let count = match inp {
+        Some(s) => out.len().min(s.len()),
+        None => out.len(),
+    };
+    if count == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx") {
+        let out_ptr = out.as_mut_ptr();
+        let in_ptr = match inp {
+            Some(s) => s.as_ptr(),
+            None => out_ptr.cast_const(),
+        };
+        // SAFETY: AVX is detected and pointers are valid for `count` floats.
+        unsafe {
+            volume_avx_ptrs(out_ptr, in_ptr, count, volume, ceil_vec);
+        }
+        return;
+    }
+    match inp {
+        Some(s) => {
+            if ceil_vec {
+                let vec_end = count / 4 * 4;
+                for i in 0..vec_end {
+                    out[i] = (s[i] * volume).ceil();
+                }
+                for i in vec_end..count {
+                    out[i] = round_half_to_even(s[i] * volume);
+                }
+            } else {
+                volume_io(&mut Split::new(out, s), volume);
+            }
+        }
+        None => {
+            if ceil_vec {
+                let vec_end = count / 4 * 4;
+                for v in out[..vec_end].iter_mut() {
+                    *v = (*v * volume).ceil();
+                }
+                for v in out[vec_end..count].iter_mut() {
+                    *v = round_half_to_even(*v * volume);
+                }
+            } else {
+                volume_io(&mut InPlace(out), volume);
+            }
+        }
     }
 }
 
@@ -140,13 +292,13 @@ pub(crate) fn mix_ramp_io<I: SampleIo>(io: &mut I, volume0: f32, volume1: f32) -
 /// Matches `VolumeCommand.ProcessVolume(outputBuffer, inputBuffer)`.
 #[inline]
 pub fn volume(output: &mut [f32], input: &[f32], volume: f32) {
-    volume_io(&mut Split::new(output, input), volume);
+    volume_fast(output, Some(input), volume, false);
 }
 
 /// [`volume`] with `buffer` as both input and output.
 #[inline]
 pub fn volume_in_place(buffer: &mut [f32], volume: f32) {
-    volume_io(&mut InPlace(buffer), volume);
+    volume_fast(buffer, None, volume, false);
 }
 
 #[inline(always)]

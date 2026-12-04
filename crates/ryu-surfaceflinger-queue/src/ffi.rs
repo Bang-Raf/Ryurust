@@ -196,6 +196,20 @@ pub unsafe extern "C" fn ryu_sf_queue_sync_slot_state(
     }
 }
 
+/// Marks `slot` as `Free` with `frame_number = u32::MAX as u64` matching
+/// `BufferQueueCore.FreeBufferLocked`.
+///
+/// # Safety
+/// `q` must be null or a live handle from `ryu_sf_queue_create`.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_sf_queue_free_slot(q: *const SurfaceFlingerQueue, slot: i32) {
+    if !q.is_null() && slot >= 0 {
+        // SAFETY: `q` was checked non-null above and is a live handle (caller contract).
+        let queue = unsafe { &*q };
+        queue.free_slot(slot as usize);
+    }
+}
+
 /// # Safety
 /// `q` must be null or a live handle from `ryu_sf_queue_create`. Each out-pointer
 /// must be null (skipped) or valid for writing one `u32`.
@@ -309,6 +323,86 @@ pub unsafe extern "C" fn ryu_sf_parcel_write_i32(
     unsafe {
         *payload_pos = (pos + 4) as u32;
     }
+    1
+}
+
+/// Reads an `i32` from a binder parcel payload relative to `ParcelHeader.payload_offset`
+/// and bounded by `ParcelHeader.payload_size`.
+///
+/// # Safety
+/// `buf` must be null or readable for `len` bytes; `payload_pos` and `out_val` must be
+/// non-null and writable.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_sf_parcel_read_i32_v2(
+    buf: *const u8,
+    len: usize,
+    payload_pos: *mut u32,
+    out_val: *mut i32,
+) -> i32 {
+    if buf.is_null() || payload_pos.is_null() || out_val.is_null() || len < 16 {
+        return 0;
+    }
+    let s = slice::from_raw_parts(buf, len);
+    let payload_size = u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize;
+    let payload_offset = u32::from_le_bytes([s[4], s[5], s[6], s[7]]) as usize;
+    let Some(payload_end) = payload_offset.checked_add(payload_size) else {
+        return 0;
+    };
+    if payload_offset < 16 || payload_end > len {
+        return 0;
+    }
+    let rel_pos = *payload_pos as usize;
+    let Some(abs_pos) = payload_offset.checked_add(rel_pos) else {
+        return 0;
+    };
+    let Some(next_rel) = rel_pos.checked_add(4) else {
+        return 0;
+    };
+    if next_rel > payload_size || abs_pos + 4 > len {
+        return 0;
+    }
+    *out_val = i32::from_le_bytes([s[abs_pos], s[abs_pos + 1], s[abs_pos + 2], s[abs_pos + 3]]);
+    *payload_pos = next_rel as u32;
+    1
+}
+
+/// Writes an `i32` into a binder parcel payload relative to `ParcelHeader.payload_offset`
+/// and bounded by `ParcelHeader.payload_size`.
+///
+/// # Safety
+/// `buf` must be null or writable for `capacity` bytes; `payload_pos` must be non-null
+/// and writable.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_sf_parcel_write_i32_v2(
+    buf: *mut u8,
+    capacity: usize,
+    payload_pos: *mut u32,
+    val: i32,
+) -> i32 {
+    if buf.is_null() || payload_pos.is_null() || capacity < 16 {
+        return 0;
+    }
+    let s = slice::from_raw_parts_mut(buf, capacity);
+    let payload_size = u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize;
+    let payload_offset = u32::from_le_bytes([s[4], s[5], s[6], s[7]]) as usize;
+    let Some(payload_end) = payload_offset.checked_add(payload_size) else {
+        return 0;
+    };
+    if payload_offset < 16 || payload_end > capacity {
+        return 0;
+    }
+    let rel_pos = *payload_pos as usize;
+    let Some(abs_pos) = payload_offset.checked_add(rel_pos) else {
+        return 0;
+    };
+    let Some(next_rel) = rel_pos.checked_add(4) else {
+        return 0;
+    };
+    if next_rel > payload_size || abs_pos + 4 > capacity {
+        return 0;
+    }
+    s[abs_pos..abs_pos + 4].copy_from_slice(&val.to_le_bytes());
+    *payload_pos = next_rel as u32;
     1
 }
 
@@ -427,6 +521,32 @@ mod tests {
             );
             assert_eq!(pos, 0);
             assert_eq!(ryu_sf_parcel_write_header(ptr::null_mut(), 32, 8, 0), 0);
+
+            // Parcel v2 respects payload_offset != 16 and payload-relative cursor.
+            let mut v2_buf = [0u8; 40];
+            v2_buf[0..4].copy_from_slice(&8u32.to_le_bytes()); // payload_size = 8
+            v2_buf[4..8].copy_from_slice(&24u32.to_le_bytes()); // payload_offset = 24
+            let mut rel_pos = 0u32;
+            assert_eq!(ryu_sf_parcel_write_i32_v2(v2_buf.as_mut_ptr(), v2_buf.len(), &mut rel_pos, 0x1234_5678), 1);
+            assert_eq!(rel_pos, 4);
+            rel_pos = 0;
+            let mut out_v2 = 0i32;
+            assert_eq!(ryu_sf_parcel_read_i32_v2(v2_buf.as_ptr(), v2_buf.len(), &mut rel_pos, &mut out_v2), 1);
+            assert_eq!(out_v2, 0x1234_5678);
+            assert_eq!(rel_pos, 4);
+
+            // Free slot sets uint::MAX frame number and Free state.
+            let q2 = ryu_sf_queue_create(4);
+            let s = ryu_sf_queue_dequeue_slot(q2, 4);
+            assert_eq!(s, 0);
+            ryu_sf_queue_queue_buffer(q2, s, 42, 100, 0, 0);
+            assert_eq!(ryu_sf_queue_acquire_buffer(q2, &mut item), 1);
+            ryu_sf_queue_free_slot(q2, s);
+            let mut c_free = 0u32;
+            ryu_sf_queue_get_counts(q2, &mut c_free, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            assert_eq!(c_free, 4);
+            assert_eq!(ryu_sf_queue_find_free_slot(q2, 4), 1); // slots 1..3 have frame 0 < u32::MAX
+            ryu_sf_queue_destroy(q2);
         }
     }
 }

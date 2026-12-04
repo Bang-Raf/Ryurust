@@ -20,8 +20,13 @@ impl AtomicPageBitmap {
         let word_count = (bit_count + WORD_MASK) / WORD_SIZE;
         let initial_val = if initial_set { !0u64 } else { 0u64 };
         let mut words_vec = Vec::with_capacity(word_count);
-        for _ in 0..word_count {
-            words_vec.push(AtomicU64::new(initial_val));
+        for i in 0..word_count {
+            let val = if initial_set && i + 1 == word_count && (bit_count & WORD_MASK) != 0 {
+                (1u64 << (bit_count & WORD_MASK)) - 1
+            } else {
+                initial_val
+            };
+            words_vec.push(AtomicU64::new(val));
         }
         Self {
             words: words_vec.into_boxed_slice(),
@@ -190,5 +195,44 @@ impl AtomicPageBitmap {
             word_idx += 1;
         }
         None
+    }
+
+    /// Scans `[start_bit, end_bit]` (inclusive) for contiguous runs of set bits and writes
+    /// `(start, count)` pairs into `out_starts`/`out_counts`, returning the number of runs written.
+    pub fn find_dirty_ranges(
+        &self,
+        start_bit: usize,
+        end_bit: usize,
+        out_starts: &mut [usize],
+        out_counts: &mut [usize],
+    ) -> usize {
+        if start_bit >= self.bit_count || start_bit > end_bit {
+            return 0;
+        }
+        let max_out = out_starts.len().min(out_counts.len());
+        if max_out == 0 {
+            return 0;
+        }
+        let clamped_end = end_bit.min(self.bit_count - 1);
+        let mut cur = start_bit;
+        let mut written = 0usize;
+
+        while cur <= clamped_end && written < max_out {
+            let Some(run_start) = self.find_next_set(cur) else {
+                break;
+            };
+            if run_start > clamped_end {
+                break;
+            }
+            let mut run_end = run_start;
+            while run_end < clamped_end && self.is_set(run_end + 1) {
+                run_end += 1;
+            }
+            out_starts[written] = run_start;
+            out_counts[written] = run_end - run_start + 1;
+            written += 1;
+            cur = run_end + 1;
+        }
+        written
     }
 }

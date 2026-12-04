@@ -1,3 +1,6 @@
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
+
 /// Deinterlaces video fields using Weave (combines alternating fields from previous frame).
 /// Matches `Scaler.DeinterlaceWeave(data, prevData, width, fieldSize, isTopField)`.
 pub fn deinterlace_weave(
@@ -124,6 +127,18 @@ pub fn deinterlace_motion_adaptive(
 
             let mut x = 0usize;
 
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx2") && width >= 32 {
+                deinterlace_motion_adaptive_avx2(
+                    curr_row,
+                    other_row,
+                    prev_row,
+                    next_row,
+                    &mut x,
+                    width,
+                );
+            }
+
             // 16-byte chunk loop for vector optimization
             while x + 16 <= width {
                 for i in 0..16 {
@@ -154,4 +169,28 @@ pub fn deinterlace_motion_adaptive(
 
         offset += step;
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn deinterlace_motion_adaptive_avx2(
+    curr_row: *mut u8,
+    other_row: *const u8,
+    prev_row: *const u8,
+    next_row: *const u8,
+    x: &mut usize,
+    width: usize,
+) {
+    let mut pos = *x;
+    while pos + 32 <= width {
+        let vp = _mm256_loadu_si256(prev_row.add(pos) as *const __m256i);
+        let vn = _mm256_loadu_si256(next_row.add(pos) as *const __m256i);
+        let vo = _mm256_loadu_si256(other_row.add(pos) as *const __m256i);
+        let eq_mask = _mm256_cmpeq_epi8(vp, vn);
+        // Where prev == next, pick prev; where prev != next, pick other.
+        let blended = _mm256_blendv_epi8(vo, vp, eq_mask);
+        _mm256_storeu_si256(curr_row.add(pos) as *mut __m256i, blended);
+        pos += 32;
+    }
+    *x = pos;
 }

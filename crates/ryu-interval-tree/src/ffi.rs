@@ -103,15 +103,45 @@ pub unsafe extern "C" fn ryu_interval_tree_find_overlaps(
     // SAFETY: `as_ref` handles null; otherwise the handle is live.
     if let Some(t) = tree.as_ref() {
         if out_buf.is_null() || max_out == 0 {
-            let mut tmp = Vec::with_capacity(32);
-            t.find_overlaps(start, end, &mut tmp);
-            return tmp.len();
+            return t.count_overlaps(start, end);
         }
 
         // SAFETY: `out_buf` is non-null and `max_out > 0` here; the caller
         // guarantees it is valid for `max_out` writes and unaliased.
         let slice = slice::from_raw_parts_mut(out_buf, max_out);
         t.find_overlaps_slice(start, end, slice)
+    } else {
+        0
+    }
+}
+
+/// Find all intervals whose exact start address equals `start`, writing up to
+/// `max_out` values into `out_buf` and returning the total match count.
+///
+/// If `out_buf` is null or `max_out == 0`, returns the total match count without
+/// writing to `out_buf`.
+///
+/// # Safety
+/// `tree` must be null or a live handle from `ryu_interval_tree_create`. If
+/// `out_buf` is non-null and `max_out > 0`, `out_buf` must be valid for
+/// `max_out` aligned `u64` writes and must not alias anything else.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_interval_tree_find_by_start(
+    tree: *const FlatIntervalTree,
+    start: u64,
+    out_buf: *mut u64,
+    max_out: usize,
+) -> usize {
+    // SAFETY: `as_ref` handles null; otherwise the handle is live.
+    if let Some(t) = tree.as_ref() {
+        if out_buf.is_null() || max_out == 0 {
+            return t.find_by_start(start, &mut []);
+        }
+
+        // SAFETY: `out_buf` is non-null and `max_out > 0` here; the caller
+        // guarantees it is valid for `max_out` writes and unaliased.
+        let slice = slice::from_raw_parts_mut(out_buf, max_out);
+        t.find_by_start(start, slice)
     } else {
         0
     }

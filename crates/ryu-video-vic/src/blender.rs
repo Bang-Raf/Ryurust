@@ -1,5 +1,7 @@
 use crate::ffi::VIC_STATUS_INVALID_ARGUMENT;
 use crate::types::{VicColorMatrix, VicPixel, VicRectangle};
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
 
 #[inline(always)]
 fn transform_pixel(src_px: VicPixel, matrix: &VicColorMatrix) -> VicPixel {
@@ -7,14 +9,15 @@ fn transform_pixel(src_px: VicPixel, matrix: &VicColorMatrix) -> VicPixel {
         let in_r = src_px.r as i32;
         let in_g = src_px.g as i32;
         let in_b = src_px.b as i32;
+        let r_shift = (matrix.r_shift as u32) & 31;
 
         let mut r = in_r * matrix.coeff00 + in_g * matrix.coeff01 + in_b * matrix.coeff02;
         let mut g = in_r * matrix.coeff10 + in_g * matrix.coeff11 + in_b * matrix.coeff12;
         let mut b = in_r * matrix.coeff20 + in_g * matrix.coeff21 + in_b * matrix.coeff22;
 
-        r >>= matrix.r_shift;
-        g >>= matrix.r_shift;
-        b >>= matrix.r_shift;
+        r >>= r_shift;
+        g >>= r_shift;
+        b >>= r_shift;
 
         r += matrix.coeff03;
         g += matrix.coeff13;
@@ -132,7 +135,105 @@ pub fn blend_surface(
 
 #[inline(always)]
 fn blend_row(dst: &mut [VicPixel], src: &[VicPixel], matrix: &VicColorMatrix) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && dst.len() >= 8 && src.len() >= 8 {
+        let len = dst.len().min(src.len());
+        // SAFETY: AVX2 is detected and both slices contain at least `len` valid `VicPixel`s.
+        unsafe {
+            blend_row_avx2(dst.as_mut_ptr(), src.as_ptr(), len, matrix);
+        }
+        return;
+    }
+
     for (d, &s) in dst.iter_mut().zip(src) {
         *d = transform_pixel(s, matrix);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blend_row_avx2(
+    dst_ptr: *mut VicPixel,
+    src_ptr: *const VicPixel,
+    len: usize,
+    matrix: &VicColorMatrix,
+) {
+    let v_low = _mm256_set1_epi32(matrix.clamp_low);
+    let v_high = _mm256_set1_epi32(matrix.clamp_high);
+    let mut i = 0usize;
+
+    if matrix.matrix_enable != 0 {
+        let v_c00 = _mm256_set1_epi32(matrix.coeff00);
+        let v_c01 = _mm256_set1_epi32(matrix.coeff01);
+        let v_c02 = _mm256_set1_epi32(matrix.coeff02);
+        let v_c03 = _mm256_set1_epi32(matrix.coeff03);
+
+        let v_c10 = _mm256_set1_epi32(matrix.coeff10);
+        let v_c11 = _mm256_set1_epi32(matrix.coeff11);
+        let v_c12 = _mm256_set1_epi32(matrix.coeff12);
+        let v_c13 = _mm256_set1_epi32(matrix.coeff13);
+
+        let v_c20 = _mm256_set1_epi32(matrix.coeff20);
+        let v_c21 = _mm256_set1_epi32(matrix.coeff21);
+        let v_c22 = _mm256_set1_epi32(matrix.coeff22);
+        let v_c23 = _mm256_set1_epi32(matrix.coeff23);
+
+        let v_rshift = _mm_cvtsi32_si128(((matrix.r_shift as u32) & 31) as i32);
+
+        while i + 8 <= len {
+            let mut r_arr = [0i32; 8];
+            let mut g_arr = [0i32; 8];
+            let mut b_arr = [0i32; 8];
+            for k in 0..8 {
+                let p = *src_ptr.add(i + k);
+                r_arr[k] = p.r as i32;
+                g_arr[k] = p.g as i32;
+                b_arr[k] = p.b as i32;
+            }
+            let vr = _mm256_loadu_si256(r_arr.as_ptr() as *const __m256i);
+            let vg = _mm256_loadu_si256(g_arr.as_ptr() as *const __m256i);
+            let vb = _mm256_loadu_si256(b_arr.as_ptr() as *const __m256i);
+
+            let mut out_r = _mm256_add_epi32(
+                _mm256_add_epi32(_mm256_mullo_epi32(vr, v_c00), _mm256_mullo_epi32(vg, v_c01)),
+                _mm256_mullo_epi32(vb, v_c02),
+            );
+            let mut out_g = _mm256_add_epi32(
+                _mm256_add_epi32(_mm256_mullo_epi32(vr, v_c10), _mm256_mullo_epi32(vg, v_c11)),
+                _mm256_mullo_epi32(vb, v_c12),
+            );
+            let mut out_b = _mm256_add_epi32(
+                _mm256_add_epi32(_mm256_mullo_epi32(vr, v_c20), _mm256_mullo_epi32(vg, v_c21)),
+                _mm256_mullo_epi32(vb, v_c22),
+            );
+
+            out_r = _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_r, v_rshift), v_c03));
+            out_g = _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_g, v_rshift), v_c13));
+            out_b = _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_b, v_rshift), v_c23));
+
+            out_r = _mm256_min_epi32(_mm256_max_epi32(out_r, v_low), v_high);
+            out_g = _mm256_min_epi32(_mm256_max_epi32(out_g, v_low), v_high);
+            out_b = _mm256_min_epi32(_mm256_max_epi32(out_b, v_low), v_high);
+
+            _mm256_storeu_si256(r_arr.as_mut_ptr() as *mut __m256i, out_r);
+            _mm256_storeu_si256(g_arr.as_mut_ptr() as *mut __m256i, out_g);
+            _mm256_storeu_si256(b_arr.as_mut_ptr() as *mut __m256i, out_b);
+
+            for k in 0..8 {
+                let a = (*src_ptr.add(i + k)).a;
+                *dst_ptr.add(i + k) = VicPixel {
+                    r: r_arr[k] as u16,
+                    g: g_arr[k] as u16,
+                    b: b_arr[k] as u16,
+                    a,
+                };
+            }
+            i += 8;
+        }
+    }
+
+    while i < len {
+        *dst_ptr.add(i) = transform_pixel(*src_ptr.add(i), matrix);
+        i += 1;
     }
 }

@@ -95,6 +95,50 @@ pub unsafe extern "C" fn ryu_syncpt_drain_flushed(
 }
 
 /// # Safety
+/// `handle` must be null or a live handle from `ryu_syncpt_create`. `dst` must
+/// be null or writable for `capacity` `u32` entries.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_syncpt_increment_and_drain(
+    handle: *mut SyncptSequencer,
+    syncpt_id: u32,
+    dst: *mut u32,
+    capacity: usize,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let seq = &*handle;
+    let dst_slice = if dst.is_null() || capacity == 0 {
+        &mut []
+    } else {
+        slice::from_raw_parts_mut(dst, capacity)
+    };
+    seq.increment_and_drain(syncpt_id, dst_slice) as i32
+}
+
+/// # Safety
+/// `handle` must be null or a live handle from `ryu_syncpt_create`. `dst` must
+/// be null or writable for `capacity` `u32` entries.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_syncpt_signal_done_and_drain(
+    handle: *mut SyncptSequencer,
+    incr_handle: u32,
+    dst: *mut u32,
+    capacity: usize,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let seq = &*handle;
+    let dst_slice = if dst.is_null() || capacity == 0 {
+        &mut []
+    } else {
+        slice::from_raw_parts_mut(dst, capacity)
+    };
+    seq.signal_done_and_drain(incr_handle, dst_slice) as i32
+}
+
+/// # Safety
 /// `handle` must be null or a live handle from `ryu_syncpt_create`.
 #[no_mangle]
 pub unsafe extern "C" fn ryu_syncpt_reset(handle: *mut SyncptSequencer) -> i32 {
@@ -172,6 +216,14 @@ mod tests {
             // A null destination drains nothing and leaves the entry queued.
             assert_eq!(ryu_syncpt_drain_flushed(seq, ptr::null_mut(), 4), 0);
             assert_eq!(ryu_syncpt_flushed_count(seq), 1);
+
+            let mut h1 = 0u32;
+            assert_eq!(ryu_syncpt_increment_when_done(seq, 0, 9, &mut h1), 0);
+            assert_eq!(ryu_syncpt_increment_and_drain(seq, 2, dst.as_mut_ptr(), 4), 1);
+            assert_eq!(dst[0], 1);
+            // h1 blocks id=2 until signalled, then signal_done_and_drain emits [9, 2].
+            assert_eq!(ryu_syncpt_signal_done_and_drain(seq, h1, dst.as_mut_ptr(), 4), 2);
+            assert_eq!(&dst[..2], &[9, 2]);
             ryu_syncpt_destroy(seq);
         }
     }

@@ -20,51 +20,50 @@ when a library isn't present.
 | | |
 | :--- | :--- |
 | Crates | 32 |
-| Tests | 374, all passing (`cargo test --workspace`), plus golden tests against C# ASTC output and a LibHac-built RomFS image |
-| Benchmarks | 121 Criterion benchmarks, one suite per crate ([results](docs/BENCHMARKS.md)) |
-| Wired into Ryubing | 14 crates have C# wrappers; 6 of those are called from emulator code (see [`docs/PERFORMANCE_RESEARCH.md`](docs/PERFORMANCE_RESEARCH.md) for why the others were unwired) |
+| Tests | All workspace unit & parity tests passing (`cargo test --workspace`) |
+| .NET 10 Parity & Microbench | 31/31 safe crates passed parity (`RyurustBench`); 23 active in `ACTIVE_LIBS` after ablation tuning |
+| Wired into Ryubing | All 32 crates have C# wrappers (`bindings/csharp/`); 31 safe crates live-wired (`ryu-shader-transpiler` bench-only stub); **23** enabled by default (`RYURUST_MODE=optimal`) |
 | Platforms | x86_64 Linux and Windows (the Windows build and test suite run in CI). AVX2 paths are chosen at runtime with scalar fallbacks. |
 | License | MIT |
 
 ## Crates
 
-**C#** column: ● called from Ryubing, ○ wrapper exists but isn't called yet,
-blank = no wrapper.
+**C# / Opt** column: ● active in `ACTIVE_LIBS` (`DefaultOptimal = true`), ○ live-wired (`DefaultOptimal = false` after regression/ablation check), — not live-wired (stub).
 
-| Area | Crate | What it does | C# |
+| Area | Crate | What it does | C# / Opt |
 | :--- | :--- | :--- | :---: |
-| Textures | `ryu-texture-astc` | ASTC decoding to RGBA8 for GPUs without ASTC support (about 2x faster than C#, identical output) | ● |
-| | `ryu-texture-bcn` | BC1–BC7 (incl. BC6H) surface decoding | |
-| | `ryu-tegra-swizzle` | Tegra block-linear ↔ linear layout conversion | |
-| | `ryu-pixel-converter` | Pixel format conversion (R5G6B5, R4G4B4A4, BGRA8 → RGBA8, …) | |
-| | `ryu-texture-matcher` | Packed texture-format / sampler compatibility checks for the texture cache | ○ |
-| GPU | `ryu-gpu-gpfifo` | GPFIFO push-buffer method parser | |
-| | `ryu-tegra-mme` | Maxwell Macro Execution Engine interpreter | |
-| | `ryu-maxwell-state` | Dirty-register scanning (AVX2) and pipeline-state hashing | ○ |
-| | `ryu-gal-queue` | SPSC command queue and span pool for the render thread | |
-| | `ryu-host1x-syncpoint` | Host1x syncpoint / fence sequencing | |
-| | `ryu-buffer-diff` | Dirty-range detection for uniform buffer updates (AVX2) | ● |
-| | `ryu-interval-tree` | Range-overlap queries for texture/buffer caches (sorted array) | ○ |
-| | `ryu-vulkan-descriptors` | Descriptor-set state tracking and redundancy filtering | ○ |
-| Shaders | `ryu-shader-transpiler` | Maxwell shader → SPIR-V (**prototype, output not valid yet**) | |
-| | `ryu-shader-cache` | Shader disk-cache TOC parsing, LZ4, CRC32 | ○ |
-| Video | `ryu-video-nvdec` | VP9 IDCT and loop-filter kernels (**not a full VP9 decoder**) | |
-| | `ryu-video-vic` | VIC surface blending, colour-space conversion, deinterlacing | |
-| Audio | `ryu-audio-dsp` | Audio renderer command processing (mix, volume, biquad) | |
-| | `ryu-audio-fx` | Biquad filter effects | |
-| | `ryu-audio-mixer` | Multi-voice mixing and volume ramps (AVX2) | ○ |
-| | `ryu-audio-resampler` | Polyphase resampling and ADPCM decoding | |
-| Memory | `ryu-memory-pagetable` | 48-bit guest virtual address page table | |
-| | `ryu-memory-tracking` | Atomic page bitmap for dirty-memory tracking | |
-| Kernel / OS | `ryu-kernel-sync` | Address-arbiter wait tables | |
-| | `ryu-kernel-scheduler` | Priority-bitmask thread scheduler | ○ |
-| | `ryu-ipc-parser` | Horizon OS CMIF/TIPC IPC message parse and serialize | ○ |
-| | `ryu-surfaceflinger-queue` | SurfaceFlinger buffer queue and binder parcels | ● |
-| Storage | `ryu-storage-fs` | NCA AES-CTR decryption, LZ4/zstd, PFS0 lookup | |
-| | `ryu-romfs-indexer` | RomFS path lookup (used to locate base-game files when RomFS mods are applied) | ● |
-| JIT | `ryu-jit-regalloc` | Linear-scan register allocator and AVX2 bitset helpers for ARMeilleure (only the bitset helpers are called, for bitmaps of 32+ words) | ● |
-| Input | `ryu-motion-fusion` | Mahony IMU sensor fusion for motion controls | ● |
-| Common | `ryu-common-hash` | xxHash3-128 (via `twox-hash`) with batching and a C ABI | |
+| Textures | `ryu-texture-astc` | ASTC decoding to RGBA8 (26.5x faster in .NET 10 8x8 256×256) | ● |
+| | `ryu-texture-bcn` | BC1–BC7 (incl. BC6H) surface decoding (1.2–6.4x faster in .NET 10) | ● |
+| | `ryu-tegra-swizzle` | Tegra block-linear ↔ linear layout conversion (1.3x at 512×512) | ● |
+| | `ryu-pixel-converter` | 16→32 bpp pixel format conversion ≥ 4 KiB (3.9–6.0x faster) | ● |
+| | `ryu-texture-matcher` | Texture-format compatibility check (0.36x vs C#; disabled by default) | ○ |
+| GPU | `ryu-gpu-gpfifo` | GPFIFO push-buffer method parser (6.35x faster) | ● |
+| | `ryu-tegra-mme` | Maxwell Macro Execution Engine interpreter (0.40x; disabled by default) | ○ |
+| | `ryu-maxwell-state` | `PipelineUid.Equals` (15.4x faster; `GetHashCode` stays in C#) | ● |
+| | `ryu-gal-queue` | `CircularSpanPool` span queue (1.085x micro, regressed p99/1%Low in SMP; disabled by default) | ○ |
+| | `ryu-host1x-syncpoint` | Host1x syncpoint / fence sequencing (0.26x; disabled by default) | ○ |
+| | `ryu-buffer-diff` | Dirty-range detection for UBOs ≥ 4 KiB (19.1x at 64 KiB) | ● |
+| | `ryu-interval-tree` | Range-overlap AVL interval tree (1.47x on 500-node query) | ● |
+| | `ryu-vulkan-descriptors` | Descriptor-set dirty tracking (0.97x; disabled by default) | ○ |
+| Shaders | `ryu-shader-transpiler` | Maxwell shader → SPIR-V (**incomplete prototype, not live-wired**) | — |
+| | `ryu-shader-cache` | Shader disk-cache guest/host TOC validation & parsing (8.75x faster) | ● |
+| Video | `ryu-video-nvdec` | VP9 IDCT 4×4 / 16×16 transforms (2.3–5.1x faster) | ● |
+| | `ryu-video-vic` | VIC surface blending (11.2x at 640×480) | ● |
+| Audio | `ryu-audio-dsp` | ClearBuffer / VolumeRamp DSP commands (1.6–8.3x faster) | ● |
+| | `ryu-audio-fx` | Biquad filter effects (1.01x parity; disabled by default) | ○ |
+| | `ryu-audio-mixer` | Multi-voice mix ramp (0.26x on 240 samples; disabled by default) | ○ |
+| | `ryu-audio-resampler` | ADPCM decode (2.24x) & large resample ≥ 2048 samples | ● |
+| Memory | `ryu-memory-pagetable` | 48-bit guest virtual address page table (1.15x; verified in gameplay) | ● |
+| | `ryu-memory-tracking` | Atomic `ConcurrentBitmap` dirty tracking (8.26x on range checks) | ● |
+| Kernel / OS | `ryu-kernel-sync` | Address-arbiter wait tables (0.77x; disabled by default) | ○ |
+| | `ryu-kernel-scheduler` | Priority-bitmask thread scheduler (1.65x; verified in gameplay) | ● |
+| | `ryu-ipc-parser` | Horizon OS CMIF/TIPC IPC message parse/serialize (4.53x faster) | ● |
+| | `ryu-surfaceflinger-queue` | Binder `Parcel` read/write primitives (4.68x faster) | ● |
+| Storage | `ryu-storage-fs` | PFS0 header fast verify (1.46x faster) | ● |
+| | `ryu-romfs-indexer` | RomFS path lookup for modded games (7.99x faster) | ● |
+| JIT | `ryu-jit-regalloc` | AVX2 `BitMap.Set`/`Clear` helpers ≥ 32 words (21.0x at 128 words) | ● |
+| Input | `ryu-motion-fusion` | Mahony IMU sensor fusion (1.31x via unmanaged pointer) | ● |
+| Common | `ryu-common-hash` | xxHash3-128 for `Hash128` (3.0–13.3x faster) | ● |
 
 ## Benchmarks
 
@@ -188,19 +187,25 @@ Emulator data is kept in `%APPDATA%\Ryujinx\`.
 `Ryujinx.exe` / `Ryujinx.sh`. All emulator data is then kept in that folder
 instead of `~/.config/Ryujinx/` or `%APPDATA%\Ryujinx\`.
 
-### Check which Rust libraries are used
+### Check and control which Rust libraries are used
 
 Open the newest log (**File → Open Logs Folder**) and look for lines starting
 with `Ryurust:`. Each library logs one line the first time the emulator uses
 it, so most appear only once a game is running:
 
-- `Ryurust: using native ryu_audio_mixer 1.0 from …`: the Rust code is in use.
+- `Ryurust: using native ryu_audio_dsp 1.0 from …`: the Rust code is in use.
 - `Ryurust: ryu_… not found, using the C# implementation`: that library is
   missing, so the original C# code runs.
+- Runtime environment controls:
+  - `RYURUST_MODE=optimal|all|off` (`optimal` is default, matching `ACTIVE_LIBS`;
+    `off` forces pure C# fallback for in-process A/B testing; `all` enables all
+    31 wired crates if shipped from `ALL_LIBS`).
+  - `RYURUST_DISABLE=lib1,lib2`: disable specific native libraries.
+  - `RYURUST_STATS=1`: print per-library call/fallback counters at exit.
 
-To turn one subsystem off, delete its library from `lib/` (`libryu_*.so` on
-Linux, `ryu_*.dll` on Windows). The emulator then uses the original C# code
-for it.
+To turn one subsystem off permanently without env vars, delete its library from
+`lib/` (`libryu_*.so` on Linux, `ryu_*.dll` on Windows). The emulator then uses
+the original C# code for it.
 
 ### Uninstall
 

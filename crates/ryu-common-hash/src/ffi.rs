@@ -107,28 +107,40 @@ pub unsafe extern "C" fn ryu_hash_xxh3_128_batch_parallel(
 
     #[cfg(feature = "parallel")]
     {
+        // Only fan out across Rayon when the batch is both wide and large enough
+        // to amortize thread-pool wakeup overhead (>= 16 items and >= 256 KiB total).
         if count >= 16 {
-            let ptrs: Vec<usize> = (0..count).map(|i| *pointers.add(i) as usize).collect();
-            let lens: Vec<usize> = (0..count).map(|i| *lengths.add(i)).collect();
+            let lens = std::slice::from_raw_parts(lengths, count);
+            let total_bytes: usize = lens.iter().copied().sum();
+            if total_bytes >= 256 * 1024 {
+                #[repr(transparent)]
+                #[derive(Copy, Clone)]
+                struct SyncPtr(*const u8);
+                // SAFETY: Caller guarantees each input pointer stays valid for immutable reads
+                // of `lens[i]` bytes for the duration of this FFI call.
+                unsafe impl Send for SyncPtr {}
+                unsafe impl Sync for SyncPtr {}
 
-            res_slice
-                .par_iter_mut()
-                .enumerate()
-                .for_each(|(i, out_res)| {
-                    let p = ptrs[i] as *const u8;
-                    let l = lens[i];
-                    let slice = if p.is_null() {
-                        &[]
-                    } else {
-                        // SAFETY: `p` is non-null and the caller guarantees it stays valid for
-                        // `l` bytes of reads until this call returns.
-                        unsafe { std::slice::from_raw_parts(p, l) }
-                    };
-                    let (low, high) = compute_hash_128(slice);
-                    out_res.low = low;
-                    out_res.high = high;
-                });
-            return HASH_STATUS_SUCCESS;
+                let ptrs = std::slice::from_raw_parts(pointers as *const SyncPtr, count);
+
+                res_slice
+                    .par_iter_mut()
+                    .zip(ptrs.par_iter().zip(lens.par_iter()))
+                    .for_each(|(out_res, (&ptr, &l))| {
+                        let p = ptr.0;
+                        let slice = if p.is_null() {
+                            &[]
+                        } else {
+                            // SAFETY: `p` is non-null and the caller guarantees it stays valid for
+                            // `l` bytes of reads until this call returns.
+                            unsafe { std::slice::from_raw_parts(p, l) }
+                        };
+                        let (low, high) = compute_hash_128(slice);
+                        out_res.low = low;
+                        out_res.high = high;
+                    });
+                return HASH_STATUS_SUCCESS;
+            }
         }
     }
 

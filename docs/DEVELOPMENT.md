@@ -69,10 +69,11 @@ New SIMD code must:
 
 ### `unsafe`
 
-The codebase has about 160 `unsafe` blocks/functions, mostly in FFI layers
-and SIMD paths, and none have `// SAFETY:` comments yet. New or changed
-`unsafe` code must have one. Adding them to existing code is a welcome
-`refactor/` PR.
+Existing `unsafe` blocks carry `// SAFETY:` comments and pointer-taking `extern "C"`
+exports document `# Safety`. Inside `pub unsafe extern "C" fn` bodies (edition 2021),
+individual unsafe operations are not yet wrapped in their own `unsafe { ... }` blocks;
+migrating to edition 2024 (`unsafe_op_in_unsafe_fn`) will make each operation explicit.
+New or changed `unsafe` code must always carry `// SAFETY:` comments.
 
 ### Lints
 

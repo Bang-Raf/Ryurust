@@ -62,7 +62,7 @@ jobs:
         run: scripts/package-windows.sh "${VERSION#v}"
 
       - name: Check the DLLs load and export what the wrappers use
-        run: python scripts/check-exports.py "build/publish-win/lib" bindings/csharp
+        run: python scripts/check-exports.py "build/publish-win/lib" bindings/csharp --libs-file integration/ryubing/ACTIVE_LIBS
 
       - uses: actions/upload-artifact@v7
         with:

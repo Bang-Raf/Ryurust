@@ -1,146 +1,79 @@
-using Ryujinx.Common.Logging;
+using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 
 namespace Ryujinx.Graphics.Gpu.Image
 {
-    internal static class NativeTextureMatcher
+    internal static unsafe class NativeTextureMatcher
     {
         private const string LibraryName = "ryu_texture_matcher";
+        internal const bool DefaultOptimal = false;
 
-        private delegate uint VersionFn();
-        private delegate ulong PackKeyFn(
-            ushort format,
-            byte target,
-            byte swizzleR,
-            byte swizzleG,
-            byte swizzleB,
-            byte swizzleA,
-            byte depthStencilMode,
-            byte samplesX,
-            byte samplesY,
-            int isLinear,
-            byte bpp,
-            int isCompressed,
-            int isDepthStencil);
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<ushort, byte, byte, byte, byte, byte, byte, byte, byte, int, byte, int, int, ulong> _packKey;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, ulong, int> _samplerMatches;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, ulong, int> _targetSamplesCompatible;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint, uint, int, int, int> _formatMatches;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint, uint, int, int> _viewTargetCompatible;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint, uint> _getFormatClass;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, ulong, int, int, int, int, int> _viewFormatCompatible;
 
-        private delegate int SamplerMatchesFn(ulong keyA, ulong keyB);
-        private delegate int TargetSamplesCompatibleFn(ulong keyA, ulong keyB);
-        private delegate int FormatMatchesFn(uint formatA, uint formatB, int forSampler, int depthAlias);
-        private delegate int ViewTargetCompatibleFn(uint targetA, uint targetB, int supportsCubemap);
-        private delegate uint GetFormatClassFn(uint format);
-        private delegate int ViewFormatCompatibleFn(ulong keyA, ulong keyB, int capsIncompatA, int capsIncompatB, int forSampler, int depthAlias);
-
-        private static readonly VersionFn _version;
-        private static readonly PackKeyFn _packKey;
-        private static readonly SamplerMatchesFn _samplerMatches;
-        private static readonly TargetSamplesCompatibleFn _targetSamplesCompatible;
-        private static readonly FormatMatchesFn _formatMatches;
-        private static readonly ViewTargetCompatibleFn _viewTargetCompatible;
-        private static readonly GetFormatClassFn _getFormatClass;
-        private static readonly ViewFormatCompatibleFn _viewFormatCompatible;
-
+        private static readonly bool _loaded;
         private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
         private static string _loadedFrom;
         private static string _loadFailure;
         private static readonly List<string> _missingExports = [];
 
-        public static bool IsAvailable => _isAvailable;
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
 
         static NativeTextureMatcher()
         {
+            uint? version = null;
             try
             {
-                IntPtr handle = LoadNativeLibrary();
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
                 if (handle != IntPtr.Zero)
                 {
-                    _version = GetExport<VersionFn>(handle, "ryu_texture_matcher_version");
-                    _packKey = GetExport<PackKeyFn>(handle, "ryu_texture_pack_key");
-                    _samplerMatches = GetExport<SamplerMatchesFn>(handle, "ryu_texture_sampler_matches");
-                    _targetSamplesCompatible = GetExport<TargetSamplesCompatibleFn>(handle, "ryu_texture_target_samples_compatible");
-                    _formatMatches = GetExport<FormatMatchesFn>(handle, "ryu_texture_format_matches");
-                    _viewTargetCompatible = GetExport<ViewTargetCompatibleFn>(handle, "ryu_texture_view_target_compatible");
-                    _getFormatClass = GetExport<GetFormatClassFn>(handle, "ryu_texture_get_format_class");
-                    _viewFormatCompatible = GetExport<ViewFormatCompatibleFn>(handle, "ryu_texture_view_format_compatible");
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_texture_matcher_version");
+                    _packKey = (delegate* unmanaged[Cdecl, SuppressGCTransition]<ushort, byte, byte, byte, byte, byte, byte, byte, byte, int, byte, int, int, ulong>)GetExportPtr(handle, "ryu_texture_pack_key");
+                    _samplerMatches = (delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, ulong, int>)GetExportPtr(handle, "ryu_texture_sampler_matches");
+                    _targetSamplesCompatible = (delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, ulong, int>)GetExportPtr(handle, "ryu_texture_target_samples_compatible");
+                    _formatMatches = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint, uint, int, int, int>)GetExportPtr(handle, "ryu_texture_format_matches");
+                    _viewTargetCompatible = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint, uint, int, int>)GetExportPtr(handle, "ryu_texture_view_target_compatible");
+                    _getFormatClass = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint, uint>)GetExportPtr(handle, "ryu_texture_get_format_class");
+                    _viewFormatCompatible = (delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, ulong, int, int, int, int, int>)GetExportPtr(handle, "ryu_texture_view_format_compatible");
 
-                    _isAvailable = _version != null && _version() >= 0x00010000;
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _packKey != null
+                        && _samplerMatches != null
+                        && _targetSamplesCompatible != null
+                        && _formatMatches != null
+                        && _viewTargetCompatible != null
+                        && _getFormatClass != null
+                        && _viewFormatCompatible != null
+                        && version >= 0x00010000;
                 }
             }
             catch (Exception e)
             {
-                _isAvailable = false;
+                _loaded = false;
                 _loadFailure = e.Message;
             }
 
-            LogLoadResult();
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
         }
 
-        private static IntPtr LoadNativeLibrary()
-        {
-            string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
-            string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
-            string fileName = $"{prefix}{LibraryName}{ext}";
-
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] probePaths = [
-                Path.Combine(baseDir, fileName),
-                Path.Combine(baseDir, "lib", fileName),
-                Path.Combine(baseDir, "runtimes", "linux-x64", "native", fileName),
-                Path.Combine(baseDir, "..", "linux_test_suite", "lib", fileName),
-                Path.Combine(baseDir, "..", "crates", "target", "release", fileName),
-                fileName
-            ];
-
-            foreach (string path in probePaths)
-            {
-                if (File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr h))
-                {
-                    _loadedFrom = path;
-                    return h;
-                }
-            }
-
-            if (NativeLibrary.TryLoad(LibraryName, Assembly.GetExecutingAssembly(), null, out IntPtr resolved))
-            {
-                _loadedFrom = $"{LibraryName} (system library path)";
-                return resolved;
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static T GetExport<T>(IntPtr handle, string name) where T : Delegate
-        {
-            if (NativeLibrary.TryGetExport(handle, name, out IntPtr address))
-            {
-                return Marshal.GetDelegateForFunctionPointer<T>(address);
-            }
-            _missingExports.Add(name);
-            return null;
-        }
-
-        private static void LogLoadResult()
-        {
-            if (_isAvailable)
-            {
-                uint version = _version();
-                string missing = _missingExports.Count == 0 ? string.Empty : $" (missing exports: {string.Join(", ", _missingExports)})";
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: using native {LibraryName} {version >> 16}.{version & 0xFFFF} from {_loadedFrom}{missing}");
-            }
-            else if (_loadedFrom == null && _loadFailure == null)
-            {
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: {LibraryName} not found, using the C# implementation");
-            }
-            else
-            {
-                string reason = _loadFailure
-                    ?? (_missingExports.Count != 0 ? $"missing exports: {string.Join(", ", _missingExports)}" : "version too old");
-                Logger.Warning?.Print(LogClass.Application, $"Ryurust: {LibraryName} found at {_loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
-            }
-        }
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
         public static ulong PackKey(
             ushort format,
@@ -157,36 +90,28 @@ namespace Ryujinx.Graphics.Gpu.Image
             bool isCompressed,
             bool isDepthStencil)
         {
-            if (_packKey != null)
+            if (IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
                 return _packKey(
-                    format,
-                    target,
-                    swizzleR,
-                    swizzleG,
-                    swizzleB,
-                    swizzleA,
-                    depthStencilMode,
-                    samplesX,
-                    samplesY,
-                    isLinear ? 1 : 0,
-                    bpp,
-                    isCompressed ? 1 : 0,
-                    isDepthStencil ? 1 : 0);
+                    format, target, swizzleR, swizzleG, swizzleB, swizzleA,
+                    depthStencilMode, samplesX, samplesY,
+                    isLinear ? 1 : 0, bpp, isCompressed ? 1 : 0, isDepthStencil ? 1 : 0);
             }
 
-            // Fallback bit-packing in C#
-            ulong v = (ulong)format & 0xFFFF;
-            v |= ((ulong)target & 0xFF) << 16;
-            v |= ((ulong)swizzleR & 0x07) << 24;
-            v |= ((ulong)swizzleG & 0x07) << 27;
-            v |= ((ulong)swizzleB & 0x07) << 30;
-            v |= ((ulong)swizzleA & 0x07) << 33;
-            v |= ((ulong)depthStencilMode & 0x01) << 36;
-            v |= ((ulong)samplesX & 0x0F) << 37;
-            v |= ((ulong)samplesY & 0x0F) << 41;
+            ulong sx = (ulong)((samplesX > 0 ? samplesX - 1 : 0) & 0x0F);
+            ulong sy = (ulong)((samplesY > 0 ? samplesY - 1 : 0) & 0x0F);
+            ulong v = format;
+            v |= (ulong)target << 16;
+            v |= (ulong)(swizzleR & 0x07) << 24;
+            v |= (ulong)(swizzleG & 0x07) << 27;
+            v |= (ulong)(swizzleB & 0x07) << 30;
+            v |= (ulong)(swizzleA & 0x07) << 33;
+            v |= (ulong)(depthStencilMode & 0x01) << 36;
+            v |= sx << 37;
+            v |= sy << 41;
             if (isLinear) v |= 1UL << 45;
-            v |= ((ulong)bpp & 0x3F) << 46;
+            v |= (ulong)(bpp & 0x3F) << 46;
             if (isCompressed) v |= 1UL << 58;
             if (isDepthStencil) v |= 1UL << 59;
             return v;
@@ -194,8 +119,9 @@ namespace Ryujinx.Graphics.Gpu.Image
 
         public static bool SamplerMatches(ulong keyA, ulong keyB)
         {
-            if (_samplerMatches != null)
+            if (IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
                 return _samplerMatches(keyA, keyB) != 0;
             }
             const ulong samplerMask = 0x0000_001F_FF00_0000;
@@ -204,20 +130,20 @@ namespace Ryujinx.Graphics.Gpu.Image
 
         public static bool TargetSamplesCompatible(ulong keyA, ulong keyB)
         {
-            if (_targetSamplesCompatible != null)
+            if (IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
                 return _targetSamplesCompatible(keyA, keyB) != 0;
             }
-            const ulong targetMask = 0x0000_0000_00FF_0000;
-            const ulong samplesMask = 0x0000_1FE0_0000_0000;
-            const ulong targetAndSamplesMask = targetMask | samplesMask;
+            const ulong targetAndSamplesMask = 0x0000_0000_00FF_0000 | 0x0000_1FE0_0000_0000;
             return ((keyA ^ keyB) & targetAndSamplesMask) == 0;
         }
 
         public static TextureMatchQuality FormatMatches(uint formatA, uint formatB, bool forSampler, bool depthAlias)
         {
-            if (_formatMatches != null)
+            if (IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
                 return (TextureMatchQuality)_formatMatches(formatA, formatB, forSampler ? 1 : 0, depthAlias ? 1 : 0);
             }
             return formatA == formatB ? TextureMatchQuality.Perfect : TextureMatchQuality.NoMatch;
@@ -225,8 +151,9 @@ namespace Ryujinx.Graphics.Gpu.Image
 
         public static TextureViewCompatibility ViewTargetCompatible(uint targetA, uint targetB, bool supportsCubemap)
         {
-            if (_viewTargetCompatible != null)
+            if (IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
                 return (TextureViewCompatibility)_viewTargetCompatible(targetA, targetB, supportsCubemap ? 1 : 0);
             }
             return targetA == targetB ? TextureViewCompatibility.Full : TextureViewCompatibility.Incompatible;
@@ -234,8 +161,9 @@ namespace Ryujinx.Graphics.Gpu.Image
 
         public static byte GetFormatClass(uint format)
         {
-            if (_getFormatClass != null)
+            if (IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
                 return (byte)_getFormatClass(format);
             }
             return 0;
@@ -249,15 +177,11 @@ namespace Ryujinx.Graphics.Gpu.Image
             bool forSampler,
             bool depthAlias)
         {
-            if (_viewFormatCompatible != null)
+            if (IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
                 return (TextureViewCompatibility)_viewFormatCompatible(
-                    keyA,
-                    keyB,
-                    capsIncompatA ? 1 : 0,
-                    capsIncompatB ? 1 : 0,
-                    forSampler ? 1 : 0,
-                    depthAlias ? 1 : 0);
+                    keyA, keyB, capsIncompatA ? 1 : 0, capsIncompatB ? 1 : 0, forSampler ? 1 : 0, depthAlias ? 1 : 0);
             }
             return TextureViewCompatibility.Incompatible;
         }

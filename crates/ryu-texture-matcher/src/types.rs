@@ -103,8 +103,8 @@ impl PackedTextureKey {
         v |= ((swizzle_b as u64) & 0x07) << 30;
         v |= ((swizzle_a as u64) & 0x07) << 33;
         v |= ((depth_stencil_mode as u64) & 0x01) << 36;
-        v |= ((samples_x as u64) & 0x0F) << 37;
-        v |= ((samples_y as u64) & 0x0F) << 41;
+        v |= ((samples_x.saturating_sub(1) as u64) & 0x0F) << 37;
+        v |= ((samples_y.saturating_sub(1) as u64) & 0x0F) << 41;
         if is_linear {
             v |= 1u64 << 45;
         }
@@ -156,12 +156,12 @@ impl PackedTextureKey {
 
     #[inline(always)]
     pub fn samples_x(&self) -> u8 {
-        ((self.0 >> 37) & 0x0F) as u8
+        (((self.0 >> 37) & 0x0F) as u8) + 1
     }
 
     #[inline(always)]
     pub fn samples_y(&self) -> u8 {
-        ((self.0 >> 41) & 0x0F) as u8
+        (((self.0 >> 41) & 0x0F) as u8) + 1
     }
 
     #[inline(always)]

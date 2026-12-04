@@ -126,3 +126,40 @@ fn step2_test_batch_parallel_bit_identical_dual_execution() {
         );
     }
 }
+
+#[test]
+fn step3_test_large_batch_parallel_threshold_and_seed() {
+    // 32 items * 16 KiB = 512 KiB (>= 256 KiB parallel threshold).
+    let num_items = 32;
+    let buffers: Vec<Vec<u8>> = (0..num_items)
+        .map(|i| vec![(i as u8).wrapping_mul(29); 16 * 1024])
+        .collect();
+    let pointers: Vec<*const u8> = buffers.iter().map(|b| b.as_ptr()).collect();
+    let lengths: Vec<usize> = buffers.iter().map(|b| b.len()).collect();
+    let mut par_results = vec![Hash128Result::default(); num_items];
+
+    unsafe {
+        assert_eq!(
+            ryu_hash_xxh3_128_batch_parallel(
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                num_items,
+                par_results.as_mut_ptr(),
+            ),
+            HASH_STATUS_SUCCESS
+        );
+    }
+
+    for i in 0..num_items {
+        let (low, high) = compute_hash_128(&buffers[i]);
+        assert_eq!((par_results[i].low, par_results[i].high), (low, high));
+    }
+
+    // Seed = 0 must match unseeded XXH3-128 across boundary lengths.
+    for len in [0usize, 1, 3, 4, 8, 9, 16, 17, 128, 129, 240, 241, 1024] {
+        let data: Vec<u8> = (0..len).map(|j| (j as u8).wrapping_mul(37)).collect();
+        let (u_lo, u_hi) = compute_hash_128(&data);
+        let (s_lo, s_hi) = compute_hash_128_with_seed(&data, 0);
+        assert_eq!((u_lo, u_hi), (s_lo, s_hi), "seed=0 mismatch at len={len}");
+    }
+}

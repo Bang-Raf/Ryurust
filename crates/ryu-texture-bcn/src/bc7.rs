@@ -196,8 +196,14 @@ pub fn decode_bc7_surface(
     }
     let blocks_x = width.div_ceil(4);
     let blocks_y = height.div_ceil(4);
-    let expected_src = blocks_x * blocks_y * 16;
-    let expected_dst = width * height * 4;
+    let expected_src = blocks_x
+        .checked_mul(blocks_y)
+        .and_then(|b| b.checked_mul(16))
+        .ok_or("Dimension overflow")?;
+    let expected_dst = width
+        .checked_mul(height)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or("Dimension overflow")?;
     if src.len() < expected_src {
         return Err("Source buffer too small");
     }
@@ -224,4 +230,60 @@ pub fn decode_bc7_surface(
         }
     }
     Ok(())
+}
+
+pub fn decode_bc7_surface_parallel(
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    height: usize,
+) -> Result<(), &'static str> {
+    #[cfg(feature = "parallel")]
+    {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let blocks_x = width.div_ceil(4);
+        let blocks_y = height.div_ceil(4);
+        if blocks_x * blocks_y < 1024 {
+            return decode_bc7_surface(src, dst, width, height);
+        }
+        let expected_src = blocks_x
+            .checked_mul(blocks_y)
+            .and_then(|b| b.checked_mul(16))
+            .ok_or("Dimension overflow")?;
+        let expected_dst = width
+            .checked_mul(height)
+            .and_then(|p| p.checked_mul(4))
+            .ok_or("Dimension overflow")?;
+        if src.len() < expected_src {
+            return Err("Source buffer too small");
+        }
+        if dst.len() < expected_dst {
+            return Err("Destination buffer too small");
+        }
+
+        use rayon::prelude::*;
+        let row_src_bytes = blocks_x * 16;
+        let row_dst_bytes = width * 4 * 4;
+        dst[..expected_dst]
+            .par_chunks_mut(row_dst_bytes)
+            .enumerate()
+            .for_each(|(by, dst_band)| {
+                let y_base = by * 4;
+                let bh = (height - y_base).min(4);
+                let src_row = &src[by * row_src_bytes..(by + 1) * row_src_bytes];
+                let mut tile = [0u32; 16];
+                for bx in 0..blocks_x {
+                    let x_base = bx * 4;
+                    let bw = (width - x_base).min(4);
+                    let block = Block::from_slice(&src_row[bx * 16..bx * 16 + 16]);
+                    decode_bc7_block(block, &mut tile);
+                    store_tile(dst_band, &tile, width, x_base, 0, bw, bh);
+                }
+            });
+        Ok(())
+    }
+    #[cfg(not(feature = "parallel"))]
+    decode_bc7_surface(src, dst, width, height)
 }

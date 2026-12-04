@@ -282,6 +282,12 @@ impl SurfaceFlingerQueue {
         self.frame_numbers[slot].store(frame_number, Ordering::Release);
     }
 
+    /// Marks `slot` as `Free` with `frame_number = u32::MAX as u64`, matching
+    /// C# `BufferQueueCore.FreeBufferLocked`.
+    pub fn free_slot(&self, slot: usize) {
+        self.sync_slot_state(slot, 0, u32::MAX as u64);
+    }
+
     /// Returns the counts of (Free, Dequeued, Queued, Acquired) slots in 1 CPU cycle.
     pub fn get_counts(&self) -> (u32, u32, u32, u32) {
         (

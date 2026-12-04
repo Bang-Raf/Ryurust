@@ -12,4 +12,6 @@ prod.keys
 title.keys
 /build
 /dist
+/benches/csharp-bench/bin
+/benches/csharp-bench/obj
 /build-package.log

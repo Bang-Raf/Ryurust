@@ -1,0 +1,112 @@
+using Ryujinx.Common;
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+
+namespace Ryujinx.Memory
+{
+    public static unsafe class NativeMemoryPageTable
+    {
+        private const string LibraryName = "ryu_memory_pagetable";
+        internal const bool DefaultOptimal = true;
+
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr> _create;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, void> _destroy;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong> _read;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void> _map;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, void> _unmap;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, ulong, void> _mapRange;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void> _unmapRange;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong*, nuint, ulong*, int> _readBatch;
+
+        private static readonly bool _loaded;
+        private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
+        private static string _loadedFrom;
+        private static string _loadFailure;
+        private static readonly List<string> _missingExports = [];
+
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+
+        static NativeMemoryPageTable()
+        {
+            uint? version = null;
+            try
+            {
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
+                if (handle != IntPtr.Zero)
+                {
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_memory_pagetable_version");
+                    _create = (delegate* unmanaged[Cdecl]<IntPtr>)GetExportPtr(handle, "ryu_pagetable_create");
+                    _destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)GetExportPtr(handle, "ryu_pagetable_destroy");
+                    _read = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong>)GetExportPtr(handle, "ryu_pagetable_read");
+                    _map = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void>)GetExportPtr(handle, "ryu_pagetable_map");
+                    _unmap = (delegate* unmanaged[Cdecl]<IntPtr, ulong, void>)GetExportPtr(handle, "ryu_pagetable_unmap");
+                    _mapRange = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, ulong, void>)GetExportPtr(handle, "ryu_pagetable_map_range");
+                    _unmapRange = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void>)GetExportPtr(handle, "ryu_pagetable_unmap_range");
+                    _readBatch = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong*, nuint, ulong*, int>)GetExportPtr(handle, "ryu_pagetable_read_batch");
+
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _create != null
+                        && _destroy != null
+                        && _read != null
+                        && _map != null
+                        && _unmap != null
+                        && _mapRange != null
+                        && _unmapRange != null
+                        && _readBatch != null
+                        && version >= 0x00010000;
+                }
+            }
+            catch (Exception e)
+            {
+                _loaded = false;
+                _loadFailure = e.Message;
+            }
+
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
+        }
+
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
+
+        public static IntPtr Create() => IsAvailable ? _create() : IntPtr.Zero;
+        public static void Destroy(IntPtr pt) { if (pt != IntPtr.Zero && _destroy != null) _destroy(pt); }
+
+        public static ulong Read(IntPtr pt, ulong va)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            return _read(pt, va);
+        }
+
+        public static void Map(IntPtr pt, ulong va, ulong value)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            _map(pt, va, value);
+        }
+
+        public static void Unmap(IntPtr pt, ulong va) => _unmap(pt, va);
+        public static void MapRange(IntPtr pt, ulong va, ulong size, ulong hostPtrBase) => _mapRange(pt, va, size, hostPtrBase);
+        public static void UnmapRange(IntPtr pt, ulong va, ulong size) => _unmapRange(pt, va, size);
+
+        public static bool ReadBatch(IntPtr pt, ReadOnlySpan<ulong> vas, Span<ulong> outValues)
+        {
+            int count = Math.Min(vas.Length, outValues.Length);
+            if (pt == IntPtr.Zero || !IsAvailable || count <= 0) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (ulong* pVa = vas)
+            fixed (ulong* pOut = outValues)
+            {
+                return _readBatch(pt, pVa, (nuint)count, pOut) == 0;
+            }
+        }
+    }
+}

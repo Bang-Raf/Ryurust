@@ -327,3 +327,64 @@ fn test_bgra8_length_must_be_pixel_multiple() {
         );
     }
 }
+
+#[test]
+fn test_odd_width_137x73_tight_and_cs_sized_outputs() {
+    let (w, h) = (137usize, 73usize);
+
+    // 1. R4G4 -> R4G4B4A4: in_stride = 140, out_stride = 276 (< 2 * 140 = 280)
+    let r4_in_stride = align_up(w, 4);
+    let r4_out_stride = align_up(w * 2, 4);
+    let r4_src: Vec<u8> = (0..h * r4_in_stride).map(|i| (i * 17) as u8).collect();
+    for dst_len in [h * r4_out_stride, r4_src.len() * 2] {
+        let mut dst = vec![0u8; dst_len];
+        convert_r4g4_to_r4g4b4a4(&r4_src, &mut dst, w).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                let got = u16::from_le_bytes([
+                    dst[y * r4_out_stride + x * 2],
+                    dst[y * r4_out_stride + x * 2 + 1],
+                ]);
+                assert_eq!(got, r4_src[y * r4_in_stride + x] as u16);
+            }
+        }
+    }
+
+    // 2. 16->32 bpp variants: in_stride = 276, out_stride = 548 (< 2 * 276 = 552)
+    let in_stride = align_up(w * 2, 4);
+    let out_stride = align_up(w * 4, 4);
+    let src: Vec<u8> = (0..h * in_stride).map(|i| (i * 23 + 5) as u8).collect();
+
+    for dst_len in [h * out_stride, src.len() * 2] {
+        let mut d565 = vec![0u8; dst_len];
+        let mut d555f = vec![0u8; dst_len];
+        let mut d555t = vec![0u8; dst_len];
+        let mut d1555 = vec![0u8; dst_len];
+        let mut d4444 = vec![0u8; dst_len];
+
+        convert_r5g6b5_to_r8g8b8a8(&src, &mut d565, w).unwrap();
+        convert_r5g5b5_to_r8g8b8a8(&src, &mut d555f, w, false).unwrap();
+        convert_r5g5b5_to_r8g8b8a8(&src, &mut d555t, w, true).unwrap();
+        convert_a1b5g5r5_to_r8g8b8a8(&src, &mut d1555, w).unwrap();
+        convert_r4g4b4a4_to_r8g8b8a8(&src, &mut d4444, w).unwrap();
+
+        for y in 0..h {
+            for x in 0..w {
+                let si = y * in_stride + x * 2;
+                let di = y * out_stride + x * 4;
+                let p = u16::from_le_bytes([src[si], src[si + 1]]);
+                assert_eq!(&d565[di..di + 4], &ref_convert_r5g6b5(p).to_le_bytes());
+                assert_eq!(
+                    &d555f[di..di + 4],
+                    &ref_convert_r5g5b5(p, false).to_le_bytes()
+                );
+                assert_eq!(
+                    &d555t[di..di + 4],
+                    &ref_convert_r5g5b5(p, true).to_le_bytes()
+                );
+                assert_eq!(&d1555[di..di + 4], &ref_convert_a1b5g5r5(p).to_le_bytes());
+                assert_eq!(&d4444[di..di + 4], &ref_convert_r4g4b4a4(p).to_le_bytes());
+            }
+        }
+    }
+}

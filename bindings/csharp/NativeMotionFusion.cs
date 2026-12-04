@@ -1,146 +1,93 @@
-using Ryujinx.Common.Logging;
+using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 
 namespace Ryujinx.Input.Motion
 {
     public sealed unsafe class NativeMotionFusion : IDisposable
     {
         private const string LibraryName = "ryu_motion_fusion";
+        internal const bool DefaultOptimal = true;
 
-        private delegate uint VersionFn();
-        private delegate IntPtr CreateFn(float samplePeriod, float kp, float ki);
-        private delegate void DestroyFn(IntPtr filter);
-        private delegate void ResetFn(IntPtr filter);
-        private delegate void SetPeriodFn(IntPtr filter, float period);
-        private delegate void UpdateFn(IntPtr filter, float ax, float ay, float az, float gx, float gy, float gz);
-        private delegate void GetQuatFn(IntPtr filter, float* outXyzw);
-        private delegate void GetMatrixFn(IntPtr filter, float* outMatrix9);
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl]<float, float, float, IntPtr> _create;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, void> _destroy;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, void> _reset;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, float, void> _setPeriod;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, float, float, float, float, float, float, void> _update;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, float*, void> _getQuat;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, float*, void> _getMatrix;
 
-        private static readonly VersionFn _version;
-        private static readonly CreateFn _create;
-        private static readonly DestroyFn _destroy;
-        private static readonly ResetFn _reset;
-        private static readonly SetPeriodFn _setPeriod;
-        private static readonly UpdateFn _update;
-        private static readonly GetQuatFn _getQuat;
-        private static readonly GetMatrixFn _getMatrix;
-
+        private static readonly bool _loaded;
         private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
         private static string _loadedFrom;
         private static string _loadFailure;
         private static readonly List<string> _missingExports = [];
 
-        public static bool IsAvailable => _isAvailable;
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
 
         private IntPtr _handle;
 
         static NativeMotionFusion()
         {
+            uint? version = null;
             try
             {
-                IntPtr handle = LoadNativeLibrary();
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
                 if (handle != IntPtr.Zero)
                 {
-                    _version = GetExport<VersionFn>(handle, "ryu_motion_fusion_version");
-                    _create = GetExport<CreateFn>(handle, "ryu_motion_filter_create");
-                    _destroy = GetExport<DestroyFn>(handle, "ryu_motion_filter_destroy");
-                    _reset = GetExport<ResetFn>(handle, "ryu_motion_filter_reset");
-                    _setPeriod = GetExport<SetPeriodFn>(handle, "ryu_motion_filter_set_sample_period");
-                    _update = GetExport<UpdateFn>(handle, "ryu_motion_filter_update");
-                    _getQuat = GetExport<GetQuatFn>(handle, "ryu_motion_filter_get_quaternion");
-                    _getMatrix = GetExport<GetMatrixFn>(handle, "ryu_motion_filter_get_orientation_matrix");
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_motion_fusion_version");
+                    _create = (delegate* unmanaged[Cdecl]<float, float, float, IntPtr>)GetExportPtr(handle, "ryu_motion_filter_create");
+                    _destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)GetExportPtr(handle, "ryu_motion_filter_destroy");
+                    _reset = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, void>)GetExportPtr(handle, "ryu_motion_filter_reset");
+                    _setPeriod = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, float, void>)GetExportPtr(handle, "ryu_motion_filter_set_sample_period");
+                    _update = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, float, float, float, float, float, float, void>)GetExportPtr(handle, "ryu_motion_filter_update");
+                    _getQuat = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, float*, void>)GetExportPtr(handle, "ryu_motion_filter_get_quaternion");
+                    _getMatrix = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, float*, void>)GetExportPtr(handle, "ryu_motion_filter_get_orientation_matrix");
 
-                    _isAvailable = _version != null && _create != null && _update != null && _version() >= 0x00010000;
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _create != null
+                        && _destroy != null
+                        && _reset != null
+                        && _setPeriod != null
+                        && _update != null
+                        && _getQuat != null
+                        && _getMatrix != null
+                        && version >= 0x00010000;
                 }
             }
             catch (Exception e)
             {
-                _isAvailable = false;
+                _loaded = false;
                 _loadFailure = e.Message;
             }
 
-            LogLoadResult();
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
         }
+
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
         public NativeMotionFusion(float samplePeriod, float kp = 1.0f, float ki = 0.0f)
         {
-            if (_isAvailable)
+            if (IsAvailable)
             {
                 _handle = _create(samplePeriod, kp, ki);
             }
         }
 
-        private static IntPtr LoadNativeLibrary()
-        {
-            string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
-            string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
-            string fileName = $"{prefix}{LibraryName}{ext}";
-
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] probePaths = [
-                Path.Combine(baseDir, fileName),
-                Path.Combine(baseDir, "lib", fileName),
-                Path.Combine(baseDir, "runtimes", "linux-x64", "native", fileName),
-                Path.Combine(baseDir, "..", "linux_test_suite", "lib", fileName),
-                Path.Combine(baseDir, "..", "crates", "target", "release", fileName),
-                fileName
-            ];
-
-            foreach (string path in probePaths)
-            {
-                if (File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr h))
-                {
-                    _loadedFrom = path;
-                    return h;
-                }
-            }
-
-            if (NativeLibrary.TryLoad(LibraryName, Assembly.GetExecutingAssembly(), null, out IntPtr defaultHandle))
-            {
-                _loadedFrom = $"{LibraryName} (system library path)";
-                return defaultHandle;
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static T GetExport<T>(IntPtr handle, string name) where T : Delegate
-        {
-            if (NativeLibrary.TryGetExport(handle, name, out IntPtr address))
-            {
-                return Marshal.GetDelegateForFunctionPointer<T>(address);
-            }
-            _missingExports.Add(name);
-            return null;
-        }
-
-        private static void LogLoadResult()
-        {
-            if (_isAvailable)
-            {
-                uint version = _version();
-                string missing = _missingExports.Count == 0 ? string.Empty : $" (missing exports: {string.Join(", ", _missingExports)})";
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: using native {LibraryName} {version >> 16}.{version & 0xFFFF} from {_loadedFrom}{missing}");
-            }
-            else if (_loadedFrom == null && _loadFailure == null)
-            {
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: {LibraryName} not found, using the C# implementation");
-            }
-            else
-            {
-                string reason = _loadFailure
-                    ?? (_missingExports.Count != 0 ? $"missing exports: {string.Join(", ", _missingExports)}" : "version too old");
-                Logger.Warning?.Print(LogClass.Application, $"Ryurust: {LibraryName} found at {_loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
-            }
-        }
-
         public void SetSamplePeriod(float period)
         {
-            if (_handle != IntPtr.Zero && _isAvailable)
+            if (_handle != IntPtr.Zero && IsAvailable)
             {
                 _setPeriod(_handle, period);
             }
@@ -148,7 +95,7 @@ namespace Ryujinx.Input.Motion
 
         public void Reset()
         {
-            if (_handle != IntPtr.Zero && _isAvailable)
+            if (_handle != IntPtr.Zero && IsAvailable)
             {
                 _reset(_handle);
             }
@@ -156,8 +103,13 @@ namespace Ryujinx.Input.Motion
 
         public void Update(float ax, float ay, float az, float gx, float gy, float gz)
         {
-            if (_handle != IntPtr.Zero && _isAvailable)
+            if (_handle != IntPtr.Zero && IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled)
+                {
+                    RyurustRuntime.RecordCall(_runtimeId);
+                }
+
                 _update(_handle, ax, ay, az, gx, gy, gz);
             }
         }
@@ -165,7 +117,7 @@ namespace Ryujinx.Input.Motion
         public void GetQuaternion(out float x, out float y, out float z, out float w)
         {
             x = 0; y = 0; z = 0; w = 1;
-            if (_handle != IntPtr.Zero && _isAvailable)
+            if (_handle != IntPtr.Zero && IsAvailable)
             {
                 float* q = stackalloc float[4];
                 _getQuat(_handle, q);
@@ -178,7 +130,7 @@ namespace Ryujinx.Input.Motion
 
         public bool TryGetOrientationMatrix(Span<float> matrix9)
         {
-            if (_handle != IntPtr.Zero && _isAvailable && matrix9.Length >= 9)
+            if (_handle != IntPtr.Zero && IsAvailable && matrix9.Length >= 9)
             {
                 fixed (float* pM = matrix9)
                 {
@@ -192,6 +144,16 @@ namespace Ryujinx.Input.Motion
         public void Dispose()
         {
             if (_handle != IntPtr.Zero)
+            {
+                _destroy(_handle);
+                _handle = IntPtr.Zero;
+                GC.SuppressFinalize(this);
+            }
+        }
+
+        ~NativeMotionFusion()
+        {
+            if (_handle != IntPtr.Zero && _destroy != null)
             {
                 _destroy(_handle);
                 _handle = IntPtr.Zero;

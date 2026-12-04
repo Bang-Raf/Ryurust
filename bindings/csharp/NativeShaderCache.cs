@@ -1,7 +1,6 @@
-using Ryujinx.Common.Logging;
+using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 
@@ -26,126 +25,105 @@ namespace Ryujinx.Graphics.Gpu.Shader.DiskCache
         public uint CompressedSize;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeTocGuestHeader
+    {
+        public uint Magic;
+        public uint Version;
+        public uint Padding;
+        public uint ModificationsCount;
+        public ulong Reserved;
+        public ulong Reserved2;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeTocGuestEntry
+    {
+        public uint Offset;
+        public uint CodeSize;
+        public uint Cb1DataSize;
+        public uint Hash;
+    }
+
     public static unsafe class NativeShaderCache
     {
         private const string LibraryName = "ryu_shader_cache";
+        internal const bool DefaultOptimal = true;
 
-        private delegate uint VersionFn();
-        private delegate int ValidateTocFn(byte* data, nuint len, uint expectedMagic, NativeTocHeader* outHeader);
-        private delegate int ParseEntriesFn(byte* data, nuint len, NativeOffsetAndSize* outEntries, nuint maxEntries);
-        private delegate int DecompressLz4Fn(byte* src, nuint srcLen, byte* dst, nuint dstCap, nuint* outLen);
-        private delegate uint Crc32Fn(byte* data, nuint len);
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint, NativeTocHeader*, int> _validateToc;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, NativeOffsetAndSize*, nuint, int> _parseEntries;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, ulong*, nuint, int> _parseSharedToc;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, NativeTocGuestHeader*, int> _validateGuestToc;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, NativeTocGuestEntry*, nuint, int> _parseGuestToc;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, nuint*, int> _decompressLz4;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint> _crc32;
 
-        private static readonly VersionFn _version;
-        private static readonly ValidateTocFn _validateToc;
-        private static readonly ParseEntriesFn _parseEntries;
-        private static readonly DecompressLz4Fn _decompressLz4;
-        private static readonly Crc32Fn _crc32;
-
+        private static readonly bool _loaded;
         private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
         private static string _loadedFrom;
         private static string _loadFailure;
         private static readonly List<string> _missingExports = [];
 
-        public static bool IsAvailable => _isAvailable;
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
 
         static NativeShaderCache()
         {
+            uint? version = null;
             try
             {
-                IntPtr handle = LoadNativeLibrary();
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
                 if (handle != IntPtr.Zero)
                 {
-                    _version = GetExport<VersionFn>(handle, "ryu_shader_cache_version");
-                    _validateToc = GetExport<ValidateTocFn>(handle, "ryu_shader_cache_validate_toc");
-                    _parseEntries = GetExport<ParseEntriesFn>(handle, "ryu_shader_cache_parse_entries");
-                    _decompressLz4 = GetExport<DecompressLz4Fn>(handle, "ryu_shader_cache_decompress_lz4");
-                    _crc32 = GetExport<Crc32Fn>(handle, "ryu_shader_cache_crc32");
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_shader_cache_version");
+                    _validateToc = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint, NativeTocHeader*, int>)GetExportPtr(handle, "ryu_shader_cache_validate_toc");
+                    _parseEntries = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, NativeOffsetAndSize*, nuint, int>)GetExportPtr(handle, "ryu_shader_cache_parse_entries");
+                    _parseSharedToc = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, ulong*, nuint, int>)GetExportPtr(handle, "ryu_shader_cache_parse_shared_toc");
+                    _validateGuestToc = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, NativeTocGuestHeader*, int>)GetExportPtr(handle, "ryu_shader_cache_validate_guest_toc");
+                    _parseGuestToc = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, NativeTocGuestEntry*, nuint, int>)GetExportPtr(handle, "ryu_shader_cache_parse_guest_toc");
+                    _decompressLz4 = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_shader_cache_decompress_lz4");
+                    _crc32 = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint>)GetExportPtr(handle, "ryu_shader_cache_crc32");
 
-                    _isAvailable = _version != null && _validateToc != null && _version() >= 0x00010000;
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _validateToc != null
+                        && _parseEntries != null
+                        && _parseSharedToc != null
+                        && _validateGuestToc != null
+                        && _parseGuestToc != null
+                        && _decompressLz4 != null
+                        && _crc32 != null
+                        && version >= 0x00010000;
                 }
             }
             catch (Exception e)
             {
-                _isAvailable = false;
+                _loaded = false;
                 _loadFailure = e.Message;
             }
 
-            LogLoadResult();
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
         }
 
-        private static IntPtr LoadNativeLibrary()
-        {
-            string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
-            string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
-            string fileName = $"{prefix}{LibraryName}{ext}";
-
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] probePaths = [
-                Path.Combine(baseDir, fileName),
-                Path.Combine(baseDir, "lib", fileName),
-                Path.Combine(baseDir, "runtimes", "linux-x64", "native", fileName),
-                Path.Combine(baseDir, "..", "linux_test_suite", "lib", fileName),
-                Path.Combine(baseDir, "..", "crates", "target", "release", fileName),
-                fileName
-            ];
-
-            foreach (string path in probePaths)
-            {
-                if (File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr h))
-                {
-                    _loadedFrom = path;
-                    return h;
-                }
-            }
-
-            if (NativeLibrary.TryLoad(LibraryName, Assembly.GetExecutingAssembly(), null, out IntPtr defaultHandle))
-            {
-                _loadedFrom = $"{LibraryName} (system library path)";
-                return defaultHandle;
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static T GetExport<T>(IntPtr handle, string name) where T : Delegate
-        {
-            if (NativeLibrary.TryGetExport(handle, name, out IntPtr address))
-            {
-                return Marshal.GetDelegateForFunctionPointer<T>(address);
-            }
-            _missingExports.Add(name);
-            return null;
-        }
-
-        private static void LogLoadResult()
-        {
-            if (_isAvailable)
-            {
-                uint version = _version();
-                string missing = _missingExports.Count == 0 ? string.Empty : $" (missing exports: {string.Join(", ", _missingExports)})";
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: using native {LibraryName} {version >> 16}.{version & 0xFFFF} from {_loadedFrom}{missing}");
-            }
-            else if (_loadedFrom == null && _loadFailure == null)
-            {
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: {LibraryName} not found, using the C# implementation");
-            }
-            else
-            {
-                string reason = _loadFailure
-                    ?? (_missingExports.Count != 0 ? $"missing exports: {string.Join(", ", _missingExports)}" : "version too old");
-                Logger.Warning?.Print(LogClass.Application, $"Ryurust: {LibraryName} found at {_loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
-            }
-        }
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
         public static bool TryValidateToc(ReadOnlySpan<byte> data, uint expectedMagic, out NativeTocHeader header)
         {
             header = default;
-            if (!_isAvailable || data.Length < sizeof(NativeTocHeader))
+            if (!IsAvailable || data.Length < 32)
             {
                 return false;
             }
 
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             fixed (byte* pData = data)
             fixed (NativeTocHeader* pHdr = &header)
             {
@@ -156,11 +134,12 @@ namespace Ryujinx.Graphics.Gpu.Shader.DiskCache
         public static bool TryParseEntries(ReadOnlySpan<byte> data, Span<NativeOffsetAndSize> destination, out int count)
         {
             count = 0;
-            if (!_isAvailable || data.Length < sizeof(NativeTocHeader) || destination.IsEmpty)
+            if (!IsAvailable || data.Length < 32 || destination.IsEmpty)
             {
                 return false;
             }
 
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             fixed (byte* pData = data)
             fixed (NativeOffsetAndSize* pDst = destination)
             {
@@ -171,18 +150,78 @@ namespace Ryujinx.Graphics.Gpu.Shader.DiskCache
                     return true;
                 }
             }
+            return false;
+        }
 
+        public static bool TryParseSharedToc(ReadOnlySpan<byte> data, Span<ulong> offsets, out int count)
+        {
+            count = 0;
+            if (!IsAvailable || data.Length < 32 || offsets.IsEmpty)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pData = data)
+            fixed (ulong* pDst = offsets)
+            {
+                int res = _parseSharedToc(pData, (nuint)data.Length, pDst, (nuint)offsets.Length);
+                if (res >= 0)
+                {
+                    count = res;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool TryValidateGuestToc(ReadOnlySpan<byte> data, out NativeTocGuestHeader header)
+        {
+            header = default;
+            if (!IsAvailable || data.Length < 32)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pData = data)
+            fixed (NativeTocGuestHeader* pHdr = &header)
+            {
+                return _validateGuestToc(pData, (nuint)data.Length, pHdr) == 0;
+            }
+        }
+
+        public static bool TryParseGuestToc(ReadOnlySpan<byte> data, Span<NativeTocGuestEntry> entries, out int count)
+        {
+            count = 0;
+            if (!IsAvailable || data.Length < 32 || entries.IsEmpty)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pData = data)
+            fixed (NativeTocGuestEntry* pDst = entries)
+            {
+                int res = _parseGuestToc(pData, (nuint)data.Length, pDst, (nuint)entries.Length);
+                if (res >= 0)
+                {
+                    count = res;
+                    return true;
+                }
+            }
             return false;
         }
 
         public static bool TryDecompressLz4(ReadOnlySpan<byte> src, Span<byte> dst, out int uncompressedLength)
         {
             uncompressedLength = 0;
-            if (!_isAvailable || src.IsEmpty || dst.IsEmpty)
+            if (!IsAvailable || src.IsEmpty || dst.IsEmpty)
             {
                 return false;
             }
 
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             nuint outLen = 0;
             fixed (byte* pSrc = src)
             fixed (byte* pDst = dst)
@@ -193,17 +232,17 @@ namespace Ryujinx.Graphics.Gpu.Shader.DiskCache
                     return true;
                 }
             }
-
             return false;
         }
 
         public static uint ComputeCrc32(ReadOnlySpan<byte> data)
         {
-            if (!_isAvailable || data.IsEmpty)
+            if (!IsAvailable || data.IsEmpty)
             {
                 return 0;
             }
 
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             fixed (byte* pData = data)
             {
                 return _crc32(pData, (nuint)data.Length);

@@ -12,6 +12,7 @@ pub struct GalSpscQueue {
     /// and read slots through `&self` (via `get_slot_ptr`).
     buffer: Box<[UnsafeCell<u8>]>,
     capacity: usize,
+    cap_mask: usize,
     element_size: usize,
     head: CachePadded<AtomicUsize>, // Read/consumer position
     tail: CachePadded<AtomicUsize>, // Write/producer position
@@ -37,12 +38,29 @@ pub(crate) fn zeroed_cell_buffer(len: usize) -> Box<[UnsafeCell<u8>]> {
 impl GalSpscQueue {
     pub fn new(capacity: usize, element_size: usize) -> Self {
         let total_bytes = capacity * element_size;
+        let cap_mask = if capacity.is_power_of_two() {
+            capacity - 1
+        } else {
+            0
+        };
         Self {
             buffer: zeroed_cell_buffer(total_bytes),
             capacity,
+            cap_mask,
             element_size,
             head: CachePadded(AtomicUsize::new(0)),
             tail: CachePadded(AtomicUsize::new(0)),
+        }
+    }
+
+    #[inline(always)]
+    fn slot_index(&self, cursor: usize) -> usize {
+        if self.cap_mask != 0 {
+            cursor & self.cap_mask
+        } else if self.capacity == 1 {
+            0
+        } else {
+            cursor % self.capacity
         }
     }
 
@@ -58,14 +76,32 @@ impl GalSpscQueue {
             return -1;
         }
 
-        let slot = tail % self.capacity;
-        slot as isize
+        self.slot_index(tail) as isize
+    }
+
+    /// Reserve the next producer slot and directly return its byte pointer, or null if full.
+    #[inline(always)]
+    pub fn try_reserve_ptr(&self) -> *mut u8 {
+        let slot = self.try_reserve();
+        if slot < 0 {
+            std::ptr::null_mut()
+        } else {
+            self.get_slot_ptr(slot as usize)
+        }
     }
 
     /// Commit the reserved slot, making it available to consumer.
     #[inline(always)]
     pub fn commit(&self) {
         self.tail.0.fetch_add(1, Ordering::Release);
+    }
+
+    /// Commit the reserved slot and return the current pending item count.
+    #[inline(always)]
+    pub fn commit_ex(&self) -> usize {
+        let new_tail = self.tail.0.fetch_add(1, Ordering::Release) + 1;
+        let head = self.head.0.load(Ordering::Acquire);
+        new_tail.wrapping_sub(head)
     }
 
     /// Try to acquire the next available slot for the consumer.
@@ -79,8 +115,18 @@ impl GalSpscQueue {
             return -1; // Empty
         }
 
-        let slot = head % self.capacity;
-        slot as isize
+        self.slot_index(head) as isize
+    }
+
+    /// Acquire the next available consumer slot and directly return its byte pointer, or null if empty.
+    #[inline(always)]
+    pub fn try_consume_ptr(&self) -> *mut u8 {
+        let slot = self.try_consume();
+        if slot < 0 {
+            std::ptr::null_mut()
+        } else {
+            self.get_slot_ptr(slot as usize)
+        }
     }
 
     /// Release the consumed slot, freeing it for producer.

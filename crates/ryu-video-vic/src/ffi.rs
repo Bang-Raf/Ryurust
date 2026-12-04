@@ -158,6 +158,69 @@ pub unsafe extern "C" fn ryu_vic_deinterlace_motion_adaptive(
     VIC_STATUS_OK
 }
 
+/// # Safety
+/// Same contract as [`ryu_vic_deinterlace_weave`], taking `u8` instead of `bool`.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_vic_deinterlace_weave_u8(
+    data: *mut u8,
+    data_len: usize,
+    prev_data: *const u8,
+    prev_len: usize,
+    width: usize,
+    field_size: usize,
+    is_top_field: u8,
+) -> i32 {
+    ryu_vic_deinterlace_weave(
+        data,
+        data_len,
+        prev_data,
+        prev_len,
+        width,
+        field_size,
+        is_top_field != 0,
+    )
+}
+
+/// # Safety
+/// Same contract as [`ryu_vic_deinterlace_bob`], taking `u8` instead of `bool`.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_vic_deinterlace_bob_u8(
+    data: *mut u8,
+    data_len: usize,
+    width: usize,
+    field_size: usize,
+    is_top_field: u8,
+) -> i32 {
+    ryu_vic_deinterlace_bob(data, data_len, width, field_size, is_top_field != 0)
+}
+
+/// # Safety
+/// Same contract as [`ryu_vic_deinterlace_motion_adaptive`], taking `u8` instead of `bool`.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_vic_deinterlace_motion_adaptive_u8(
+    data: *mut u8,
+    data_len: usize,
+    prev_data: *const u8,
+    prev_len: usize,
+    next_data: *const u8,
+    next_len: usize,
+    width: usize,
+    field_size: usize,
+    is_top_field: u8,
+) -> i32 {
+    ryu_vic_deinterlace_motion_adaptive(
+        data,
+        data_len,
+        prev_data,
+        prev_len,
+        next_data,
+        next_len,
+        width,
+        field_size,
+        is_top_field != 0,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

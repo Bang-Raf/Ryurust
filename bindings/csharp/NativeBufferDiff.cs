@@ -1,129 +1,81 @@
-using Ryujinx.Common.Logging;
+using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 
 namespace Ryujinx.Graphics.Gpu.Memory
 {
     public static unsafe class NativeBufferDiff
     {
         private const string LibraryName = "ryu_buffer_diff";
+        internal const bool DefaultOptimal = true;
 
-        private delegate uint VersionFn();
-        private delegate int FindDirtyRangeFn(byte* src, byte* dst, nuint len, nuint* outOffset, nuint* outLength);
-        private delegate int DiffAndCopyFn(byte* src, byte* dst, nuint len, nuint* outOffset, nuint* outLength);
-        private delegate int IsEqualFn(byte* a, byte* b, nuint len);
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, byte*, nuint, nuint*, nuint*, int> _findDirtyRange;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, byte*, nuint, nuint*, nuint*, int> _diffAndCopy;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, byte*, nuint, int> _isEqual;
 
-        private static readonly VersionFn _version;
-        private static readonly FindDirtyRangeFn _findDirtyRange;
-        private static readonly DiffAndCopyFn _diffAndCopy;
-        private static readonly IsEqualFn _isEqual;
-
+        private static readonly bool _loaded;
         private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
         private static string _loadedFrom;
         private static string _loadFailure;
         private static readonly List<string> _missingExports = [];
 
-        public static bool IsAvailable => _isAvailable;
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
 
         static NativeBufferDiff()
         {
+            uint? version = null;
             try
             {
-                IntPtr handle = LoadNativeLibrary();
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
                 if (handle != IntPtr.Zero)
                 {
-                    _version = GetExport<VersionFn>(handle, "ryu_buffer_diff_version");
-                    _findDirtyRange = GetExport<FindDirtyRangeFn>(handle, "ryu_buffer_find_dirty_range");
-                    _diffAndCopy = GetExport<DiffAndCopyFn>(handle, "ryu_buffer_diff_and_copy");
-                    _isEqual = GetExport<IsEqualFn>(handle, "ryu_buffer_is_equal");
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_buffer_diff_version");
+                    _findDirtyRange = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, byte*, nuint, nuint*, nuint*, int>)GetExportPtr(handle, "ryu_buffer_find_dirty_range");
+                    _diffAndCopy = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, byte*, nuint, nuint*, nuint*, int>)GetExportPtr(handle, "ryu_buffer_diff_and_copy");
+                    _isEqual = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, byte*, nuint, int>)GetExportPtr(handle, "ryu_buffer_is_equal");
 
-                    _isAvailable = _version != null && _findDirtyRange != null && _version() >= 0x00010000;
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _findDirtyRange != null
+                        && _diffAndCopy != null
+                        && _isEqual != null
+                        && version >= 0x00010000;
                 }
             }
             catch (Exception e)
             {
-                _isAvailable = false;
+                _loaded = false;
                 _loadFailure = e.Message;
             }
 
-            LogLoadResult();
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
         }
 
-        private static IntPtr LoadNativeLibrary()
-        {
-            string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
-            string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
-            string fileName = $"{prefix}{LibraryName}{ext}";
-
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] probePaths = [
-                Path.Combine(baseDir, fileName),
-                Path.Combine(baseDir, "lib", fileName),
-                Path.Combine(baseDir, "runtimes", "linux-x64", "native", fileName),
-                Path.Combine(baseDir, "..", "linux_test_suite", "lib", fileName),
-                Path.Combine(baseDir, "..", "crates", "target", "release", fileName),
-                fileName
-            ];
-
-            foreach (string path in probePaths)
-            {
-                if (File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr h))
-                {
-                    _loadedFrom = path;
-                    return h;
-                }
-            }
-
-            if (NativeLibrary.TryLoad(LibraryName, Assembly.GetExecutingAssembly(), null, out IntPtr defaultHandle))
-            {
-                _loadedFrom = $"{LibraryName} (system library path)";
-                return defaultHandle;
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static T GetExport<T>(IntPtr handle, string name) where T : Delegate
-        {
-            if (NativeLibrary.TryGetExport(handle, name, out IntPtr address))
-            {
-                return Marshal.GetDelegateForFunctionPointer<T>(address);
-            }
-            _missingExports.Add(name);
-            return null;
-        }
-
-        private static void LogLoadResult()
-        {
-            if (_isAvailable)
-            {
-                uint version = _version();
-                string missing = _missingExports.Count == 0 ? string.Empty : $" (missing exports: {string.Join(", ", _missingExports)})";
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: using native {LibraryName} {version >> 16}.{version & 0xFFFF} from {_loadedFrom}{missing}");
-            }
-            else if (_loadedFrom == null && _loadFailure == null)
-            {
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: {LibraryName} not found, using the C# implementation");
-            }
-            else
-            {
-                string reason = _loadFailure
-                    ?? (_missingExports.Count != 0 ? $"missing exports: {string.Join(", ", _missingExports)}" : "version too old");
-                Logger.Warning?.Print(LogClass.Application, $"Ryurust: {LibraryName} found at {_loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
-            }
-        }
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
         public static bool TryFindDirtyRange(ReadOnlySpan<byte> src, ReadOnlySpan<byte> dst, out int offset, out int length)
         {
             offset = 0;
             length = 0;
 
-            if (!_isAvailable || src.IsEmpty || dst.IsEmpty)
+            if (!IsAvailable || src.IsEmpty || dst.IsEmpty)
             {
                 return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
             }
 
             int len = Math.Min(src.Length, dst.Length);
@@ -150,9 +102,14 @@ namespace Ryujinx.Graphics.Gpu.Memory
             offset = 0;
             length = 0;
 
-            if (!_isAvailable || src.IsEmpty || dst.IsEmpty)
+            if (!IsAvailable || src.IsEmpty || dst.IsEmpty)
             {
                 return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
             }
 
             int len = Math.Min(src.Length, dst.Length);
@@ -177,8 +134,7 @@ namespace Ryujinx.Graphics.Gpu.Memory
         public static bool TryIsEqual(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, out bool isEqual)
         {
             isEqual = false;
-
-            if (!_isAvailable || a.Length != b.Length)
+            if (!IsAvailable || a.Length != b.Length)
             {
                 return false;
             }
@@ -187,6 +143,11 @@ namespace Ryujinx.Graphics.Gpu.Memory
             {
                 isEqual = true;
                 return true;
+            }
+
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
             }
 
             fixed (byte* pA = a)

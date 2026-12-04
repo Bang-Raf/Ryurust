@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <TieredPGO>true</TieredPGO>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\build\ryubing-src\src\ARMeilleure\ARMeilleure.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Audio\Ryujinx.Audio.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Common\Ryujinx.Common.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.GAL\Ryujinx.Graphics.GAL.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.Gpu\Ryujinx.Graphics.Gpu.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.Host1x\Ryujinx.Graphics.Host1x.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.Nvdec.Vp9\Ryujinx.Graphics.Nvdec.Vp9.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.Shader\Ryujinx.Graphics.Shader.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.Texture\Ryujinx.Graphics.Texture.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.Vic\Ryujinx.Graphics.Vic.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.Vulkan\Ryujinx.Graphics.Vulkan.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.HLE\Ryujinx.HLE.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Input\Ryujinx.Input.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Memory\Ryujinx.Memory.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -94,6 +94,64 @@ pub fn pipeline_state_hash32(data: &[u8]) -> i32 {
     ((h as u32) ^ ((h >> 32) as u32)) as i32
 }
 
+#[inline]
+fn hash_segment_into(seed: &mut u64, data: &[u8]) {
+    let seg_hash = pipeline_state_hash64(data);
+    *seed = mum(*seed ^ seg_hash ^ (data.len() as u64), SECRET2);
+}
+
+/// Computes a 64-bit hash over five active byte segments (e.g. `PipelineUid` header +
+/// active vertex attributes/bindings/blends/formats) without reading stale trailing slots.
+#[inline]
+pub fn pipeline_state_hash64_segments(
+    ids: &[u8],
+    seg1: &[u8],
+    seg2: &[u8],
+    seg3: &[u8],
+    seg4: &[u8],
+) -> u64 {
+    let mut seed = pipeline_state_hash64(ids);
+    hash_segment_into(&mut seed, seg1);
+    hash_segment_into(&mut seed, seg2);
+    hash_segment_into(&mut seed, seg3);
+    hash_segment_into(&mut seed, seg4);
+    mum(seed, SECRET3)
+}
+
+#[inline(always)]
+pub fn pipeline_state_hash32_segments(
+    ids: &[u8],
+    seg1: &[u8],
+    seg2: &[u8],
+    seg3: &[u8],
+    seg4: &[u8],
+) -> i32 {
+    let h = pipeline_state_hash64_segments(ids, seg1, seg2, seg3, seg4);
+    ((h as u32) ^ ((h >> 32) as u32)) as i32
+}
+
+/// Fast byte-slice equality over five active segments without reading stale trailing slots.
+#[allow(clippy::too_many_arguments)] // matches 5-segment active PipelineUid slices without heap arrays
+#[inline]
+pub fn pipeline_state_equals_segments(
+    ids_a: &[u8],
+    ids_b: &[u8],
+    seg1_a: &[u8],
+    seg1_b: &[u8],
+    seg2_a: &[u8],
+    seg2_b: &[u8],
+    seg3_a: &[u8],
+    seg3_b: &[u8],
+    seg4_a: &[u8],
+    seg4_b: &[u8],
+) -> bool {
+    pipeline_state_equals(ids_a, ids_b)
+        && pipeline_state_equals(seg1_a, seg1_b)
+        && pipeline_state_equals(seg2_a, seg2_b)
+        && pipeline_state_equals(seg3_a, seg3_b)
+        && pipeline_state_equals(seg4_a, seg4_b)
+}
+
 /// Fast byte-slice equality using AVX2 when available.
 #[inline]
 pub fn pipeline_state_equals(a: &[u8], b: &[u8]) -> bool {

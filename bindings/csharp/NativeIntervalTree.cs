@@ -1,40 +1,33 @@
-using Ryujinx.Common.Logging;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 
 namespace Ryujinx.Common.Collections
 {
     public sealed unsafe class NativeIntervalTree : IDisposable
     {
         private const string LibraryName = "ryu_interval_tree";
+        internal const bool DefaultOptimal = true;
 
-        private delegate uint VersionFn();
-        private delegate IntPtr CreateFn();
-        private delegate void DestroyFn(IntPtr tree);
-        private delegate void ClearFn(IntPtr tree);
-        private delegate void InsertFn(IntPtr tree, ulong start, ulong end, ulong value);
-        private delegate int RemoveFn(IntPtr tree, ulong start, ulong end, ulong value);
-        private delegate nuint FindOverlapsFn(IntPtr tree, ulong start, ulong end, ulong* outBuf, nuint maxOut);
-        private delegate nuint LenFn(IntPtr tree);
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr> _create;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, void> _destroy;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, void> _clear;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, ulong, void> _insert;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, ulong, int> _remove;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, ulong*, nuint, nuint> _findOverlaps;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong*, nuint, nuint> _findByStart;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, nuint> _len;
 
-        private static readonly VersionFn _version;
-        private static readonly CreateFn _create;
-        private static readonly DestroyFn _destroy;
-        private static readonly ClearFn _clear;
-        private static readonly InsertFn _insert;
-        private static readonly RemoveFn _remove;
-        private static readonly FindOverlapsFn _findOverlaps;
-        private static readonly LenFn _len;
-
+        private static readonly bool _loaded;
         private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
         private static string _loadedFrom;
         private static string _loadFailure;
         private static readonly List<string> _missingExports = [];
 
-        public static bool IsAvailable => _isAvailable;
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
 
         private IntPtr _handle;
 
@@ -42,116 +35,82 @@ namespace Ryujinx.Common.Collections
 
         static NativeIntervalTree()
         {
+            uint? version = null;
             try
             {
-                IntPtr handle = LoadNativeLibrary();
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
                 if (handle != IntPtr.Zero)
                 {
-                    _version = GetExport<VersionFn>(handle, "ryu_interval_tree_version");
-                    _create = GetExport<CreateFn>(handle, "ryu_interval_tree_create");
-                    _destroy = GetExport<DestroyFn>(handle, "ryu_interval_tree_destroy");
-                    _clear = GetExport<ClearFn>(handle, "ryu_interval_tree_clear");
-                    _insert = GetExport<InsertFn>(handle, "ryu_interval_tree_insert");
-                    _remove = GetExport<RemoveFn>(handle, "ryu_interval_tree_remove");
-                    _findOverlaps = GetExport<FindOverlapsFn>(handle, "ryu_interval_tree_find_overlaps");
-                    _len = GetExport<LenFn>(handle, "ryu_interval_tree_len");
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_interval_tree_version");
+                    _create = (delegate* unmanaged[Cdecl]<IntPtr>)GetExportPtr(handle, "ryu_interval_tree_create");
+                    _destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)GetExportPtr(handle, "ryu_interval_tree_destroy");
+                    _clear = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, void>)GetExportPtr(handle, "ryu_interval_tree_clear");
+                    _insert = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, ulong, void>)GetExportPtr(handle, "ryu_interval_tree_insert");
+                    _remove = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, ulong, int>)GetExportPtr(handle, "ryu_interval_tree_remove");
+                    _findOverlaps = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, ulong*, nuint, nuint>)GetExportPtr(handle, "ryu_interval_tree_find_overlaps");
+                    _findByStart = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong*, nuint, nuint>)GetExportPtr(handle, "ryu_interval_tree_find_by_start");
+                    _len = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, nuint>)GetExportPtr(handle, "ryu_interval_tree_len");
 
-                    _isAvailable = _version != null && _create != null && _findOverlaps != null && _version() >= 0x00010000;
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _create != null
+                        && _destroy != null
+                        && _clear != null
+                        && _insert != null
+                        && _remove != null
+                        && _findOverlaps != null
+                        && _findByStart != null
+                        && _len != null
+                        && version >= 0x00010000;
                 }
             }
             catch (Exception e)
             {
-                _isAvailable = false;
+                _loaded = false;
                 _loadFailure = e.Message;
             }
 
-            LogLoadResult();
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
         }
+
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
         public NativeIntervalTree()
         {
-            if (_isAvailable)
+            if (IsAvailable)
             {
                 _handle = _create();
             }
         }
 
-        private static IntPtr LoadNativeLibrary()
-        {
-            string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
-            string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
-            string fileName = $"{prefix}{LibraryName}{ext}";
-
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] probePaths = [
-                Path.Combine(baseDir, fileName),
-                Path.Combine(baseDir, "lib", fileName),
-                Path.Combine(baseDir, "runtimes", "linux-x64", "native", fileName),
-                Path.Combine(baseDir, "..", "linux_test_suite", "lib", fileName),
-                Path.Combine(baseDir, "..", "crates", "target", "release", fileName),
-                fileName
-            ];
-
-            foreach (string path in probePaths)
-            {
-                if (File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr h))
-                {
-                    _loadedFrom = path;
-                    return h;
-                }
-            }
-
-            if (NativeLibrary.TryLoad(LibraryName, Assembly.GetExecutingAssembly(), null, out IntPtr defaultHandle))
-            {
-                _loadedFrom = $"{LibraryName} (system library path)";
-                return defaultHandle;
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static T GetExport<T>(IntPtr handle, string name) where T : Delegate
-        {
-            if (NativeLibrary.TryGetExport(handle, name, out IntPtr address))
-            {
-                return Marshal.GetDelegateForFunctionPointer<T>(address);
-            }
-            _missingExports.Add(name);
-            return null;
-        }
-
-        private static void LogLoadResult()
-        {
-            if (_isAvailable)
-            {
-                uint version = _version();
-                string missing = _missingExports.Count == 0 ? string.Empty : $" (missing exports: {string.Join(", ", _missingExports)})";
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: using native {LibraryName} {version >> 16}.{version & 0xFFFF} from {_loadedFrom}{missing}");
-            }
-            else if (_loadedFrom == null && _loadFailure == null)
-            {
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: {LibraryName} not found, using the C# implementation");
-            }
-            else
-            {
-                string reason = _loadFailure
-                    ?? (_missingExports.Count != 0 ? $"missing exports: {string.Join(", ", _missingExports)}" : "version too old");
-                Logger.Warning?.Print(LogClass.Application, $"Ryurust: {LibraryName} found at {_loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
-            }
-        }
-
         public void Insert(ulong start, ulong end, ulong value)
         {
-            if (_handle != IntPtr.Zero && _isAvailable)
+            if (_handle != IntPtr.Zero && IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled)
+                {
+                    RyurustRuntime.RecordCall(_runtimeId);
+                }
+
                 _insert(_handle, start, end, value);
             }
         }
 
         public bool Remove(ulong start, ulong end, ulong value)
         {
-            if (_handle != IntPtr.Zero && _isAvailable)
+            if (_handle != IntPtr.Zero && IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled)
+                {
+                    RyurustRuntime.RecordCall(_runtimeId);
+                }
+
                 return _remove(_handle, start, end, value) == 1;
             }
             return false;
@@ -159,7 +118,7 @@ namespace Ryujinx.Common.Collections
 
         public void Clear()
         {
-            if (_handle != IntPtr.Zero && _isAvailable)
+            if (_handle != IntPtr.Zero && IsAvailable)
             {
                 _clear(_handle);
             }
@@ -167,8 +126,18 @@ namespace Ryujinx.Common.Collections
 
         public int FindOverlaps(ulong start, ulong end, Span<ulong> destination)
         {
-            if (_handle != IntPtr.Zero && _isAvailable && !destination.IsEmpty)
+            if (_handle != IntPtr.Zero && IsAvailable)
             {
+                if (RyurustRuntime.StatsEnabled)
+                {
+                    RyurustRuntime.RecordCall(_runtimeId);
+                }
+
+                if (destination.IsEmpty)
+                {
+                    return (int)_findOverlaps(_handle, start, end, null, 0);
+                }
+
                 fixed (ulong* pDst = destination)
                 {
                     return (int)_findOverlaps(_handle, start, end, pDst, (nuint)destination.Length);
@@ -177,9 +146,41 @@ namespace Ryujinx.Common.Collections
             return 0;
         }
 
+        public int FindByStart(ulong start, Span<ulong> destination)
+        {
+            if (_handle != IntPtr.Zero && IsAvailable)
+            {
+                if (RyurustRuntime.StatsEnabled)
+                {
+                    RyurustRuntime.RecordCall(_runtimeId);
+                }
+
+                if (destination.IsEmpty)
+                {
+                    return (int)_findByStart(_handle, start, null, 0);
+                }
+
+                fixed (ulong* pDst = destination)
+                {
+                    return (int)_findByStart(_handle, start, pDst, (nuint)destination.Length);
+                }
+            }
+            return 0;
+        }
+
         public void Dispose()
         {
             if (_handle != IntPtr.Zero)
+            {
+                _destroy(_handle);
+                _handle = IntPtr.Zero;
+                GC.SuppressFinalize(this);
+            }
+        }
+
+        ~NativeIntervalTree()
+        {
+            if (_handle != IntPtr.Zero && _destroy != null)
             {
                 _destroy(_handle);
                 _handle = IntPtr.Zero;

@@ -1,4 +1,4 @@
-use crate::aes_ctr::decrypt_nca_ctr;
+use crate::aes_ctr::{decrypt_nca_ctr, decrypt_nca_ctr_inplace};
 use crate::lz4_codec::{compress_lz4_block, decompress_lz4_block};
 use crate::pfs0::{find_pfs0_file, get_pfs0_entry, parse_pfs0_header};
 use crate::zstd_codec::{compress_zstd_block, decompress_zstd_block};
@@ -34,9 +34,9 @@ pub unsafe extern "C" fn ryu_storage_nca_decrypt_stream(
 }
 
 /// # Safety
-/// `src` must be valid for reads and `dst` for writes of `len` bytes, and the two
-/// buffers must not overlap (no in-place decryption). `key` and the counter must each
-/// be valid for reads of 16 bytes.
+/// `src` must be valid for reads and `dst` for writes of `len` bytes; the two buffers must
+/// either be disjoint or start at the same address (`src == dst`, in-place decryption).
+/// `key` and the counter must each be valid for reads of 16 bytes.
 #[no_mangle]
 pub unsafe extern "C" fn ryu_storage_nca_decrypt_ctr_offset(
     src: *const u8,
@@ -53,15 +53,45 @@ pub unsafe extern "C" fn ryu_storage_nca_decrypt_ctr_offset(
         return RYU_STORAGE_OK;
     }
 
-    let src_slice = slice::from_raw_parts(src, len);
-    let dst_slice = slice::from_raw_parts_mut(dst, len);
     let key_arr = *(key as *const [u8; 16]);
     let counter_arr = *(base_counter as *const [u8; 16]);
 
-    match decrypt_nca_ctr(src_slice, dst_slice, &key_arr, &counter_arr, offset_bytes) {
-        Ok(_) => RYU_STORAGE_OK,
-        Err(_) => RYU_STORAGE_ERR_DECOMPRESS,
+    if std::ptr::eq(src, dst.cast_const()) {
+        let dst_slice = slice::from_raw_parts_mut(dst, len);
+        decrypt_nca_ctr_inplace(dst_slice, &key_arr, &counter_arr, offset_bytes);
+        RYU_STORAGE_OK
+    } else {
+        let src_slice = slice::from_raw_parts(src, len);
+        let dst_slice = slice::from_raw_parts_mut(dst, len);
+        match decrypt_nca_ctr(src_slice, dst_slice, &key_arr, &counter_arr, offset_bytes) {
+            Ok(_) => RYU_STORAGE_OK,
+            Err(_) => RYU_STORAGE_ERR_DECOMPRESS,
+        }
     }
+}
+
+/// # Safety
+/// `buf` must be valid for reads and writes of `len` bytes. `key` and `base_counter`
+/// must each be valid for reads of 16 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_storage_nca_decrypt_ctr_inplace(
+    buf: *mut u8,
+    len: usize,
+    key: *const u8,
+    base_counter: *const u8,
+    offset_bytes: u64,
+) -> i32 {
+    if buf.is_null() || key.is_null() || base_counter.is_null() {
+        return RYU_STORAGE_ERR_NULL_PTR;
+    }
+    if len == 0 {
+        return RYU_STORAGE_OK;
+    }
+    let buf_slice = slice::from_raw_parts_mut(buf, len);
+    let key_arr = *(key as *const [u8; 16]);
+    let counter_arr = *(base_counter as *const [u8; 16]);
+    decrypt_nca_ctr_inplace(buf_slice, &key_arr, &counter_arr, offset_bytes);
+    RYU_STORAGE_OK
 }
 
 /// # Safety

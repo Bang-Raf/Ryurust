@@ -56,20 +56,36 @@ else
     exit 1
 fi
 
-# 2. Rust DLLs (or prebuilt ones from RYURUST_DLL_DIR).
+# 2. Active Rust DLLs (listed in integration/ryubing/ACTIVE_LIBS, or prebuilt in RYURUST_DLL_DIR).
+ACTIVE_LIBS=()
+CARGO_PKG_ARGS=()
+while IFS= read -r line; do
+    line="${line%%#*}"
+    line="$(echo "$line" | tr -d '[:space:]')"
+    if [ -n "$line" ]; then
+        ACTIVE_LIBS+=("$line")
+        CARGO_PKG_ARGS+=(-p "${line//_/-}")
+    fi
+done < "$INTEGRATION/ACTIVE_LIBS"
+if [ "${#ACTIVE_LIBS[@]}" -eq 0 ]; then
+    echo "error: no active libraries listed in $INTEGRATION/ACTIVE_LIBS" >&2
+    exit 1
+fi
+
 if [ -n "${RYURUST_DLL_DIR:-}" ]; then
     DLL_DIR="$RYURUST_DLL_DIR"
     echo "    using prebuilt DLLs from $DLL_DIR"
 else
     RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" \
-        cargo build --manifest-path "$ROOT/Cargo.toml" --workspace --release --target "$TARGET"
+        cargo build --manifest-path "$ROOT/Cargo.toml" --release --target "$TARGET" "${CARGO_PKG_ARGS[@]}"
     DLL_DIR="$ROOT/target/$TARGET/release"
 fi
-count="$(find "$DLL_DIR" -maxdepth 1 -name 'ryu_*.dll' | wc -l)"
-if [ "$count" -ne 32 ]; then
-    echo "error: expected 32 ryu_*.dll in $DLL_DIR, found $count" >&2
-    exit 1
-fi
+for lib in "${ACTIVE_LIBS[@]}"; do
+    if [ ! -f "$DLL_DIR/${lib}.dll" ]; then
+        echo "error: missing active DLL $DLL_DIR/${lib}.dll" >&2
+        exit 1
+    fi
+done
 
 # 3. Ryubing, as in its own release workflow, with the updater compiled out
 #    so this build never replaces itself with upstream Ryubing.
@@ -82,9 +98,11 @@ dotnet publish "$SRC/src/Ryujinx" -c Release -r win-x64 --self-contained \
     -p:ExtraDefineConstants=DISABLE_UPDATER
 rm -f "$PUBLISH/libarmeilleure-jitsupport.dylib"
 
-# 4. Native libraries go in lib\, one of the paths the C# wrappers probe.
+# 4. Active native libraries go in lib\, one of the paths the C# wrappers probe.
 mkdir -p "$PUBLISH/lib"
-cp "$DLL_DIR"/ryu_*.dll "$PUBLISH/lib/"
+for lib in "${ACTIVE_LIBS[@]}"; do
+    cp "$DLL_DIR/${lib}.dll" "$PUBLISH/lib/"
+done
 
 # 5. Licenses and notes.
 cp "$SRC/LICENSE.txt" "$PUBLISH/LICENSE-Ryujinx.txt"

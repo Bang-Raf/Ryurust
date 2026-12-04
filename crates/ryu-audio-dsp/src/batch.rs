@@ -15,6 +15,8 @@ pub enum DspOpcode {
     BiquadFilter = 8,
     BiquadFilterAndMix = 9,
     BiquadFilterAndMixRamp = 10,
+    MixCeil = 11,
+    VolumeCeil = 12,
 }
 
 impl DspOpcode {
@@ -30,6 +32,8 @@ impl DspOpcode {
             8 => DspOpcode::BiquadFilter,
             9 => DspOpcode::BiquadFilterAndMix,
             10 => DspOpcode::BiquadFilterAndMixRamp,
+            11 => DspOpcode::MixCeil,
+            12 => DspOpcode::VolumeCeil,
             _ => DspOpcode::Invalid,
         }
     }
@@ -166,8 +170,18 @@ pub fn process_command_batch(
             }
             DspOpcode::Mix => {
                 if indices_valid {
-                    let bufs = command_buffers(mix_buffers, sample_count, in_idx, out_idx);
-                    with_io!(bufs, |io| dsp::mix_io(io, cmd.volume0));
+                    match command_buffers(mix_buffers, sample_count, in_idx, out_idx) {
+                        CommandBuffers::Split(s) => dsp::mix_fast(s.output, Some(s.input), cmd.volume0, false),
+                        CommandBuffers::InPlace(ip) => dsp::mix_fast(ip.0, None, cmd.volume0, false),
+                    }
+                }
+            }
+            DspOpcode::MixCeil => {
+                if indices_valid {
+                    match command_buffers(mix_buffers, sample_count, in_idx, out_idx) {
+                        CommandBuffers::Split(s) => dsp::mix_fast(s.output, Some(s.input), cmd.volume0, true),
+                        CommandBuffers::InPlace(ip) => dsp::mix_fast(ip.0, None, cmd.volume0, true),
+                    }
                 }
             }
             DspOpcode::MixRamp => {
@@ -183,8 +197,18 @@ pub fn process_command_batch(
             }
             DspOpcode::Volume => {
                 if indices_valid {
-                    let bufs = command_buffers(mix_buffers, sample_count, in_idx, out_idx);
-                    with_io!(bufs, |io| dsp::volume_io(io, cmd.volume0));
+                    match command_buffers(mix_buffers, sample_count, in_idx, out_idx) {
+                        CommandBuffers::Split(s) => dsp::volume_fast(s.output, Some(s.input), cmd.volume0, false),
+                        CommandBuffers::InPlace(ip) => dsp::volume_fast(ip.0, None, cmd.volume0, false),
+                    }
+                }
+            }
+            DspOpcode::VolumeCeil => {
+                if indices_valid {
+                    match command_buffers(mix_buffers, sample_count, in_idx, out_idx) {
+                        CommandBuffers::Split(s) => dsp::volume_fast(s.output, Some(s.input), cmd.volume0, true),
+                        CommandBuffers::InPlace(ip) => dsp::volume_fast(ip.0, None, cmd.volume0, true),
+                    }
                 }
             }
             DspOpcode::VolumeRamp => {

@@ -17,11 +17,15 @@ Ryurust doesn't fork the whole Ryubing repository. Instead:
 - [`integration/ryubing/BASE`](../integration/ryubing/BASE) pins the upstream
   Ryubing tag and commit (currently `Canary-1.3.352`, `a61a426`).
 - [`integration/ryubing/ryurust-integration.patch`](../integration/ryubing/ryurust-integration.patch)
-  holds every C# change: the 13 `Native*.cs` wrappers (identical to
+  holds every C# change: the 16 `Native*.cs` wrappers (identical to
   `bindings/csharp/`) and the call sites that use them, each guarded by
   `IsAvailable` with the original C# code as fallback.
+- [`integration/ryubing/ACTIVE_LIBS`](../integration/ryubing/ACTIVE_LIBS)
+  lists the 7 active libraries built and shipped in `lib/` (unused and
+  prototype crates are excluded from release packages).
 - [`scripts/package-linux.sh`](../scripts/package-linux.sh) clones that tag,
-  checks the commit, applies the patch, builds the crates and Ryubing, and
+  checks the commit, applies the patch, builds those active crates and Ryubing,
+  checks their exports with `--libs-file integration/ryubing/ACTIVE_LIBS`, and
   packs the result.
 
 The Ryubing build is made the same way as upstream's release workflow
@@ -109,9 +113,10 @@ in a directory and set `RYURUST_DLL_DIR` to it.
 bench smoke test on Windows for every push and pull request. On a published
 release, or when run by hand, it also builds the package and checks it:
 
-- [`scripts/check-exports.py`](../scripts/check-exports.py) loads every DLL
-  and checks each export the C# wrappers look up. A DLL that needs a runtime
-  the machine lacks fails to load here.
+- [`scripts/check-exports.py`](../scripts/check-exports.py) loads each active
+  DLL (`--libs-file integration/ryubing/ACTIVE_LIBS`) and checks each export the
+  C# wrappers look up. A DLL that needs a runtime the machine lacks fails to load
+  here.
 - `Ryujinx.exe` is started in portable mode for 30 seconds. GitHub's Windows
   runners run as Administrator, which Ryubing refuses: it shows a blocking
   "not intended to be run as administrator" message box before its logger

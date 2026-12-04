@@ -143,6 +143,43 @@ pub unsafe extern "C" fn ryu_spsc_try_reserve(queue: *mut GalSpscQueue) -> isize
     q.try_reserve()
 }
 
+/// Reserves a producer slot and returns a direct byte pointer to it, or null if full.
+///
+/// # Safety
+/// `queue` must be null or a live handle from `ryu_spsc_create`. Producer thread only.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_spsc_try_reserve_ptr(queue: *mut GalSpscQueue) -> *mut u8 {
+    if queue.is_null() {
+        return std::ptr::null_mut();
+    }
+    (&*queue).try_reserve_ptr()
+}
+
+/// Commits the reserved slot and returns the updated pending item count, or `usize::MAX`
+/// if `queue` is null.
+///
+/// # Safety
+/// `queue` must be null or a live handle from `ryu_spsc_create`. Producer thread only.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_spsc_commit_ex(queue: *mut GalSpscQueue) -> usize {
+    if queue.is_null() {
+        return usize::MAX;
+    }
+    (&*queue).commit_ex()
+}
+
+/// Acquires the next consumer slot and returns a direct byte pointer to it, or null if empty.
+///
+/// # Safety
+/// `queue` must be null or a live handle from `ryu_spsc_create`. Consumer thread only.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_spsc_try_consume_ptr(queue: *mut GalSpscQueue) -> *mut u8 {
+    if queue.is_null() {
+        return std::ptr::null_mut();
+    }
+    (&*queue).try_consume_ptr()
+}
+
 /// # Safety
 /// `queue` must be null or a live handle from `ryu_spsc_create`. Producer thread only,
 /// after a successful `ryu_spsc_try_reserve`.
@@ -263,6 +300,45 @@ mod tests {
             assert_eq!(ryu_span_pool_advance(pool, 8), 0);
             assert!(ryu_span_pool_get(pool, usize::MAX).is_null());
             ryu_span_pool_destroy(pool);
+        }
+    }
+
+    #[test]
+    fn spsc_ptr_fast_paths_and_non_pow2() {
+        unsafe {
+            assert!(ryu_spsc_try_reserve_ptr(ptr::null_mut()).is_null());
+            assert_eq!(ryu_spsc_commit_ex(ptr::null_mut()), usize::MAX);
+            assert!(ryu_spsc_try_consume_ptr(ptr::null_mut()).is_null());
+
+            // Power-of-two capacity (4) + combined pointer APIs.
+            let q = ryu_spsc_create(4, 8);
+            assert!(!q.is_null());
+            for v in 1u64..=4 {
+                let p = ryu_spsc_try_reserve_ptr(q) as *mut u64;
+                assert!(!p.is_null());
+                *p = v * 11;
+                assert_eq!(ryu_spsc_commit_ex(q), v as usize);
+            }
+            assert!(ryu_spsc_try_reserve_ptr(q).is_null());
+            for v in 1u64..=4 {
+                let p = ryu_spsc_try_consume_ptr(q) as *const u64;
+                assert!(!p.is_null());
+                assert_eq!(*p, v * 11);
+                assert_eq!(ryu_spsc_release(q), 0);
+            }
+            assert!(ryu_spsc_try_consume_ptr(q).is_null());
+            ryu_spsc_destroy(q);
+
+            // Non-power-of-two capacity (3).
+            let q3 = ryu_spsc_create(3, 4);
+            for v in 1u32..=3 {
+                let p = ryu_spsc_try_reserve_ptr(q3) as *mut u32;
+                *p = v;
+                ryu_spsc_commit_ex(q3);
+            }
+            assert_eq!(*(ryu_spsc_try_consume_ptr(q3) as *const u32), 1);
+            ryu_spsc_release(q3);
+            ryu_spsc_destroy(q3);
         }
     }
 }

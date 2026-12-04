@@ -152,6 +152,22 @@ impl SyncptSequencer {
         self.inner.lock().unwrap().drain_flushed(dst)
     }
 
+    /// Increments `syncpt_id` and atomically drains any newly flushed syncpoints
+    /// under a single mutex acquisition, avoiding cross-thread signal/drain races.
+    pub fn increment_and_drain(&self, syncpt_id: u32, dst: &mut [u32]) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        inner.increment(syncpt_id);
+        inner.drain_flushed(dst)
+    }
+
+    /// Signals `handle` done and atomically drains any sequentially completed
+    /// syncpoints under a single mutex acquisition.
+    pub fn signal_done_and_drain(&self, handle: u32, dst: &mut [u32]) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        inner.signal_done(handle);
+        inner.drain_flushed(dst)
+    }
+
     pub fn reset(&self) {
         self.inner.lock().unwrap().reset();
     }

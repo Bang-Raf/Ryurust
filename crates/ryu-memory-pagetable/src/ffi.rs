@@ -42,28 +42,25 @@ pub unsafe extern "C" fn ryu_pagetable_read(pt: *const Radix48PageTable, va: u64
 }
 
 /// # Safety
-/// `pt` must be null (no-op) or a live handle from `ryu_pagetable_create`, not accessed
-/// concurrently by any other call.
+/// `pt` must be null (no-op) or a live handle from `ryu_pagetable_create`.
 #[no_mangle]
 pub unsafe extern "C" fn ryu_pagetable_map(pt: *mut Radix48PageTable, va: u64, value: u64) {
     if !pt.is_null() {
-        (*pt).map(va, value);
+        (*pt).map_concurrent(va, value);
     }
 }
 
 /// # Safety
-/// `pt` must be null (no-op) or a live handle from `ryu_pagetable_create`, not accessed
-/// concurrently by any other call.
+/// `pt` must be null (no-op) or a live handle from `ryu_pagetable_create`.
 #[no_mangle]
 pub unsafe extern "C" fn ryu_pagetable_unmap(pt: *mut Radix48PageTable, va: u64) {
     if !pt.is_null() {
-        (*pt).unmap(va);
+        (*pt).unmap_concurrent(va);
     }
 }
 
 /// # Safety
-/// `pt` must be null (no-op) or a live handle from `ryu_pagetable_create`, not accessed
-/// concurrently by any other call.
+/// `pt` must be null (no-op) or a live handle from `ryu_pagetable_create`.
 #[no_mangle]
 pub unsafe extern "C" fn ryu_pagetable_map_range(
     pt: *mut Radix48PageTable,
@@ -72,17 +69,16 @@ pub unsafe extern "C" fn ryu_pagetable_map_range(
     host_ptr_base: u64,
 ) {
     if !pt.is_null() {
-        (*pt).map_range(va, size, host_ptr_base);
+        (*pt).map_range_concurrent(va, size, host_ptr_base);
     }
 }
 
 /// # Safety
-/// `pt` must be null (no-op) or a live handle from `ryu_pagetable_create`, not accessed
-/// concurrently by any other call.
+/// `pt` must be null (no-op) or a live handle from `ryu_pagetable_create`.
 #[no_mangle]
 pub unsafe extern "C" fn ryu_pagetable_unmap_range(pt: *mut Radix48PageTable, va: u64, size: u64) {
     if !pt.is_null() {
-        (*pt).unmap_range(va, size);
+        (*pt).unmap_range_concurrent(va, size);
     }
 }
 

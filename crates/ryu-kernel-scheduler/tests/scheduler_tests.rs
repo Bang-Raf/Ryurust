@@ -174,6 +174,13 @@ fn test_c_abi_lifecycle() {
         assert_eq!(buf[0], 999);
         assert_eq!(buf[1], 888);
 
+        // Zero thread ID is ignored; non-zero 1-based IDs transfer/reschedule cleanly.
+        ryu_scheduler_schedule(s, 1, 0, 0);
+        assert_eq!(ryu_scheduler_first_scheduled(s, 0), 999);
+        assert_eq!(ryu_scheduler_reschedule(s, 2, 0, 999), 999);
+        ryu_scheduler_transfer_to_core(s, 2, 0, 1, 999);
+        assert_eq!(ryu_scheduler_first_scheduled(s, 1), 999);
+
         ryu_scheduler_destroy(s);
     }
 }

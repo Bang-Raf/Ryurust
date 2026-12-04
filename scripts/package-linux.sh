@@ -45,8 +45,23 @@ else
     exit 1
 fi
 
-# 2. Rust libraries.
-cargo build --manifest-path "$ROOT/Cargo.toml" --workspace --release
+# 2. Active Rust libraries (listed in integration/ryubing/ACTIVE_LIBS).
+ACTIVE_LIBS=()
+CARGO_PKG_ARGS=()
+while IFS= read -r line; do
+    line="${line%%#*}"
+    line="$(echo "$line" | tr -d '[:space:]')"
+    if [ -n "$line" ]; then
+        ACTIVE_LIBS+=("$line")
+        CARGO_PKG_ARGS+=(-p "${line//_/-}")
+    fi
+done < "$INTEGRATION/ACTIVE_LIBS"
+if [ "${#ACTIVE_LIBS[@]}" -eq 0 ]; then
+    echo "error: no active libraries listed in $INTEGRATION/ACTIVE_LIBS" >&2
+    exit 1
+fi
+
+cargo build --manifest-path "$ROOT/Cargo.toml" --release "${CARGO_PKG_ARGS[@]}"
 
 # 3. Ryubing, as in its own release workflow, with the updater compiled out
 #    so this build never replaces itself with upstream Ryubing.
@@ -59,9 +74,19 @@ dotnet publish "$SRC/src/Ryujinx" -c Release -r linux-x64 --self-contained \
     -p:ExtraDefineConstants=DISABLE_UPDATER
 rm -f "$PUBLISH/libarmeilleure-jitsupport.dylib"
 
-# 4. Native libraries go in lib/, one of the paths the C# wrappers probe.
+# 4. Active native libraries go in lib/, one of the paths the C# wrappers probe.
 mkdir -p "$PUBLISH/lib"
-cp "$ROOT"/target/release/libryu_*.so "$PUBLISH/lib/"
+for lib in "${ACTIVE_LIBS[@]}"; do
+    so="$ROOT/target/release/lib${lib}.so"
+    if [ ! -f "$so" ]; then
+        echo "error: missing active library $so" >&2
+        exit 1
+    fi
+    cp "$so" "$PUBLISH/lib/"
+done
+if command -v python3 >/dev/null; then
+    python3 "$ROOT/scripts/check-exports.py" "$PUBLISH/lib" "$ROOT/bindings/csharp" --libs-file "$INTEGRATION/ACTIVE_LIBS"
+fi
 
 # 5. Licenses and notes.
 cp "$SRC/LICENSE.txt" "$PUBLISH/LICENSE-Ryujinx.txt"

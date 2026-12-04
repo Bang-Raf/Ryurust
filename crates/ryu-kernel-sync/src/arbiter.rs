@@ -48,6 +48,29 @@ impl ShardData {
         false
     }
 
+    fn update_priority(&mut self, address: u64, thread_id: u64, new_priority: i32) -> bool {
+        if let Some(list) = self.waiters.get_mut(&address) {
+            if let Some(pos) = list.iter().position(|w| w.thread_id == thread_id) {
+                if list[pos].priority == new_priority {
+                    return true;
+                }
+                list.remove(pos);
+                let idx = match list.binary_search_by_key(&new_priority, |w| w.priority) {
+                    Ok(i) | Err(i) => i,
+                };
+                list.insert(
+                    idx,
+                    Waiter {
+                        thread_id,
+                        priority: new_priority,
+                    },
+                );
+                return true;
+            }
+        }
+        false
+    }
+
     /// Wakes up to `count` waiters (`count <= 0` means all, as in C#
     /// `KAddressArbiter.WakeThreads`), but never more than `out_woken` can
     /// report: every removed waiter is written to `out_woken`. Waiters that do
@@ -118,6 +141,12 @@ impl ArbiterRegistry {
         shard.remove_waiter(address, thread_id)
     }
 
+    pub fn update_priority(&self, address: u64, thread_id: u64, new_priority: i32) -> bool {
+        let shard_idx = Self::get_shard_index(address);
+        let mut shard = self.shards[shard_idx].lock().unwrap();
+        shard.update_priority(address, thread_id, new_priority)
+    }
+
     pub fn wake_waiters(&self, address: u64, count: i32, out_woken: &mut [u64]) -> usize {
         let shard_idx = Self::get_shard_index(address);
         let mut shard = self.shards[shard_idx].lock().unwrap();
@@ -158,5 +187,72 @@ impl ArbiterRegistry {
 impl Default for ArbiterRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Single-threaded sharded arbiter registry without internal `Mutex` locks, for callers
+/// already protected by an external kernel-wide lock (e.g. `KernelContext.CriticalSection`).
+pub struct UnsyncArbiterRegistry {
+    shards: [ShardData; SHARD_COUNT],
+}
+
+impl Default for UnsyncArbiterRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UnsyncArbiterRegistry {
+    pub fn new() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| ShardData::default()),
+        }
+    }
+
+    pub fn insert_waiter(&mut self, address: u64, thread_id: u64, priority: i32) {
+        let idx = ArbiterRegistry::get_shard_index(address);
+        self.shards[idx].insert_waiter(address, thread_id, priority);
+    }
+
+    pub fn remove_waiter(&mut self, address: u64, thread_id: u64) -> bool {
+        let idx = ArbiterRegistry::get_shard_index(address);
+        self.shards[idx].remove_waiter(address, thread_id)
+    }
+
+    pub fn update_priority(&mut self, address: u64, thread_id: u64, new_priority: i32) -> bool {
+        let idx = ArbiterRegistry::get_shard_index(address);
+        self.shards[idx].update_priority(address, thread_id, new_priority)
+    }
+
+    pub fn wake_waiters(&mut self, address: u64, count: i32, out_woken: &mut [u64]) -> usize {
+        let idx = ArbiterRegistry::get_shard_index(address);
+        self.shards[idx].wake_waiters(address, count, out_woken)
+    }
+
+    pub fn get_waiter_count(&self, address: u64) -> usize {
+        let idx = ArbiterRegistry::get_shard_index(address);
+        self.shards[idx].get_waiter_count(address)
+    }
+
+    pub fn compute_signal_modify_addend(&self, address: u64, count: i32) -> i32 {
+        let idx = ArbiterRegistry::get_shard_index(address);
+        let waiting_count = self.shards[idx].get_waiter_count(address);
+        if waiting_count > 0 {
+            if count <= 0 {
+                -2
+            } else if waiting_count < (count as usize) {
+                -1
+            } else {
+                0
+            }
+        } else {
+            1
+        }
+    }
+
+    pub fn clear(&mut self) {
+        for shard in &mut self.shards {
+            shard.clear();
+        }
     }
 }

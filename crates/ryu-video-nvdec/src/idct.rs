@@ -955,10 +955,10 @@ pub fn idct4x4_add(input: &[i32], dest: &mut [u8], stride: usize, eob: i32) {
 }
 
 pub fn iht4x4_add(tx_type: i32, input: &[i32], dest: &mut [u8], stride: usize, eob: i32) {
-    if eob > 1 {
-        iht4x4_16_add(input, dest, stride, tx_type);
+    if tx_type == 0 {
+        idct4x4_add(input, dest, stride, eob);
     } else {
-        idct4x4_1_add(input, dest, stride);
+        iht4x4_16_add(input, dest, stride, tx_type);
     }
 }
 
@@ -986,10 +986,10 @@ pub fn idct8x8_64_add(input: &[i32], dest: &mut [u8], stride: usize) {
 
     // Rows
     for i in 0..8 {
-        idct8(
-            &input[i * 8..(i + 1) * 8],
-            &mut intermediate[i * 8..(i + 1) * 8],
-        );
+        let row = &input[i * 8..(i + 1) * 8];
+        if !row_is_zero(row) {
+            idct8(row, &mut intermediate[i * 8..(i + 1) * 8]);
+        }
     }
 
     // Columns
@@ -1049,8 +1049,8 @@ pub fn idct8x8_add(input: &[i32], dest: &mut [u8], stride: usize, eob: i32) {
 }
 
 pub fn iht8x8_add(tx_type: i32, input: &[i32], dest: &mut [u8], stride: usize, eob: i32) {
-    if eob == 1 {
-        idct8x8_1_add(input, dest, stride);
+    if tx_type == 0 {
+        idct8x8_add(input, dest, stride, eob);
     } else {
         iht8x8_64_add(input, dest, stride, tx_type);
     }
@@ -1080,10 +1080,10 @@ pub fn idct16x16_256_add(input: &[i32], dest: &mut [u8], stride: usize) {
 
     // Rows
     for i in 0..16 {
-        idct16(
-            &input[i * 16..(i + 1) * 16],
-            &mut intermediate[i * 16..(i + 1) * 16],
-        );
+        let row = &input[i * 16..(i + 1) * 16];
+        if !row_is_zero(row) {
+            idct16(row, &mut intermediate[i * 16..(i + 1) * 16]);
+        }
     }
 
     // Columns

@@ -257,6 +257,52 @@ impl FlatIntervalTree {
         count
     }
 
+    /// Returns the number of intervals overlapping `[q_start, q_end)` without allocating.
+    pub fn count_overlaps(&self, q_start: u64, q_end: u64) -> usize {
+        let mut count = 0;
+        self.for_each_overlap(q_start, q_end, |_| count += 1);
+        count
+    }
+
+    /// Writes the values of all intervals whose start address equals `start` into
+    /// `out` in ascending `(start, end, value)` order, and returns the total match count.
+    pub fn find_by_start(&self, start: u64, out: &mut [u64]) -> usize {
+        if self.root == NIL {
+            return 0;
+        }
+        let mut count = 0usize;
+        let mut stack = [NIL; MAX_HEIGHT];
+        let mut sp = 0usize;
+        let mut cur = self.root;
+
+        while cur != NIL || sp > 0 {
+            while cur != NIL {
+                let node = &self.nodes[cur as usize];
+                if node.start < start {
+                    cur = node.right;
+                } else if node.start > start {
+                    cur = node.left;
+                } else {
+                    stack[sp] = cur;
+                    sp += 1;
+                    cur = node.left;
+                }
+            }
+            if sp == 0 {
+                break;
+            }
+            sp -= 1;
+            let idx = stack[sp];
+            let node = &self.nodes[idx as usize];
+            if let Some(slot) = out.get_mut(count) {
+                *slot = node.value;
+            }
+            count += 1;
+            cur = node.right;
+        }
+        count
+    }
+
     /// Same as [`find_overlaps`](Self::find_overlaps). Kept for API
     /// compatibility: the sorted-array implementation had separate scalar and
     /// AVX2 scans, the tree has a single query path.

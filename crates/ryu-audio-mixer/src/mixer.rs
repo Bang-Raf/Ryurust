@@ -77,6 +77,39 @@ pub fn mix_buffer(output: &mut [f32], input: &[f32], volume: f32) {
     mix_buffer_with_path(mix_path(), output, input, volume);
 }
 
+/// In-place version of [`mix_buffer`] when input and output share one buffer.
+pub fn mix_buffer_in_place(buffer: &mut [f32], volume: f32) {
+    let count = buffer.len();
+    if count == 0 {
+        return;
+    }
+    match mix_path() {
+        #[cfg(target_arch = "x86_64")]
+        MixPath::Avx => {
+            let ptr = buffer.as_mut_ptr();
+            // SAFETY: `MixPath::Avx` is verified and `ptr` is valid for `count` floats;
+            // each iteration reads `ptr` before storing back to `ptr`.
+            unsafe {
+                mix_buffer_avx(ptr, ptr, count, volume);
+            }
+        }
+        MixPath::Width4 => {
+            let vec_end = count / 4 * 4;
+            for val in buffer[..vec_end].iter_mut() {
+                *val += (*val * volume).ceil();
+            }
+            for val in buffer[vec_end..count].iter_mut() {
+                *val += round_up(*val * volume);
+            }
+        }
+        MixPath::Scalar => {
+            for val in buffer.iter_mut() {
+                *val += round_up(*val * volume);
+            }
+        }
+    }
+}
+
 #[inline]
 fn mix_buffer_with_path(path: MixPath, output: &mut [f32], input: &[f32], volume: f32) {
     let count = output.len().min(input.len());
@@ -170,6 +203,26 @@ pub fn mix_ramp(output: &mut [f32], input: &[f32], volume0: f32, volume1: f32) -
     for i in 0..sample_count {
         last_sample = round_up(input[i] * volume);
         output[i] += last_sample;
+        volume += ramp;
+    }
+
+    last_sample
+}
+
+/// In-place version of [`mix_ramp`] when input and output share one buffer.
+pub fn mix_ramp_in_place(buffer: &mut [f32], volume0: f32, volume1: f32) -> f32 {
+    let sample_count = buffer.len();
+    if sample_count == 0 {
+        return 0.0;
+    }
+
+    let ramp = (volume1 - volume0) / (sample_count as f32);
+    let mut volume = volume0;
+    let mut last_sample = 0.0f32;
+
+    for val in buffer.iter_mut() {
+        last_sample = round_up(*val * volume);
+        *val += last_sample;
         volume += ramp;
     }
 

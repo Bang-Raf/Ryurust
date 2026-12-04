@@ -139,6 +139,26 @@ pub unsafe extern "C" fn ryu_bitmap_find_next_set(
     }
 }
 
+/// # Safety
+/// `bm` must be null or a live handle from `ryu_bitmap_create`; `out_starts` and `out_counts`
+/// must be valid for writes of `max_ranges` `usize`s.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_bitmap_find_dirty_ranges(
+    bm: *const AtomicPageBitmap,
+    start_bit: usize,
+    end_bit: usize,
+    out_starts: *mut usize,
+    out_counts: *mut usize,
+    max_ranges: usize,
+) -> usize {
+    if bm.is_null() || out_starts.is_null() || out_counts.is_null() || max_ranges == 0 {
+        return 0;
+    }
+    let starts = std::slice::from_raw_parts_mut(out_starts, max_ranges);
+    let counts = std::slice::from_raw_parts_mut(out_counts, max_ranges);
+    (*bm).find_dirty_ranges(start_bit, end_bit, starts, counts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +193,14 @@ mod tests {
             );
             ryu_bitmap_destroy(bm);
         }
+    }
+
+    #[test]
+    fn non_multiple_of_64_initial_set_clears_to_zero() {
+        let bm = AtomicPageBitmap::new(100, true);
+        assert_eq!(bm.count_set_bits(), 100);
+        bm.set_range(0, 99, false);
+        assert!(!bm.any_set());
+        assert_eq!(bm.count_set_bits(), 0);
     }
 }

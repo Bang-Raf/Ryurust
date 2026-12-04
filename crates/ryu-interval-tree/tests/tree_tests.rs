@@ -395,3 +395,24 @@ fn test_version_constant() {
     assert_eq!(ryu_interval_tree_version(), RYU_INTERVAL_TREE_VERSION);
     assert_eq!(RYU_INTERVAL_TREE_VERSION, 0x0001_0000);
 }
+
+#[test]
+fn test_find_by_start_ffi() {
+    let tree = ryu_interval_tree_create();
+    let mut out = [0u64; 4];
+    unsafe {
+        ryu_interval_tree_insert(tree, 0x1000, 0x2000, 10);
+        ryu_interval_tree_insert(tree, 0x2000, 0x3000, 20);
+        ryu_interval_tree_insert(tree, 0x2000, 0x2500, 21);
+        ryu_interval_tree_insert(tree, 0x2000, 0x4000, 22);
+        ryu_interval_tree_insert(tree, 0x3000, 0x5000, 30);
+
+        assert_eq!(ryu_interval_tree_find_by_start(std::ptr::null(), 0x2000, out.as_mut_ptr(), 4), 0);
+        assert_eq!(ryu_interval_tree_find_by_start(tree, 0x2000, std::ptr::null_mut(), 0), 3);
+        let n = ryu_interval_tree_find_by_start(tree, 0x2000, out.as_mut_ptr(), 4);
+        assert_eq!(n, 3);
+        assert_eq!(&out[..3], &[21, 20, 22]);
+        assert_eq!(ryu_interval_tree_find_by_start(tree, 0x9999, out.as_mut_ptr(), 4), 0);
+        ryu_interval_tree_destroy(tree);
+    }
+}

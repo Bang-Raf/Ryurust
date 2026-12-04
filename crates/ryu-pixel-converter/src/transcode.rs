@@ -107,19 +107,23 @@ fn convert_16_to_32(
     width: usize,
     convert: impl Fn(u16) -> u32,
 ) -> Result<(), &'static str> {
-    if src.is_empty() {
+    if src.is_empty() || width == 0 {
         return Ok(());
     }
-    if dst.len() < src.len() * 2 {
+    let (remainder, out_remainder, height) = get_line_remainders(src.len(), width, 2, 4);
+    let in_stride = align_up(width * 2, HOST_STRIDE_ALIGNMENT);
+    let out_stride = align_up(width * 4, HOST_STRIDE_ALIGNMENT);
+    let required_dst = height.saturating_mul(out_stride);
+    if dst.len() < required_dst {
         return Err("Destination buffer too small");
     }
-    let (remainder, out_remainder, height) = get_line_remainders(src.len(), width, 2, 4);
 
     if remainder == 0 && out_remainder == 0 {
         // Fixed-size array chunks carry no per-pixel bounds checks, so this
         // vectorises like the old `&[u16]` cast did, without needing alignment.
-        let (src_px, _) = src.as_chunks::<2>();
-        let (dst_px, _) = dst.as_chunks_mut::<4>();
+        let src_used = height * in_stride;
+        let (src_px, _) = src[..src_used].as_chunks::<2>();
+        let (dst_px, _) = dst[..required_dst].as_chunks_mut::<4>();
         for (s, d) in src_px.iter().zip(dst_px.iter_mut()) {
             *d = convert(u16::from_le_bytes(*s)).to_le_bytes();
         }
@@ -148,19 +152,22 @@ pub fn convert_r4g4_to_r4g4b4a4(
     dst: &mut [u8],
     width: usize,
 ) -> Result<(), &'static str> {
-    if src.is_empty() {
+    if src.is_empty() || width == 0 {
         return Ok(());
     }
-    if dst.len() < src.len() * 2 {
+    let (remainder, out_remainder, height) = get_line_remainders(src.len(), width, 1, 2);
+    let in_stride = align_up(width, HOST_STRIDE_ALIGNMENT);
+    let out_stride = align_up(width * 2, HOST_STRIDE_ALIGNMENT);
+    let required_dst = height.saturating_mul(out_stride);
+    if dst.len() < required_dst {
         return Err("Destination buffer too small");
     }
 
-    let (remainder, out_remainder, height) = get_line_remainders(src.len(), width, 1, 2);
-
     if remainder == 0 && out_remainder == 0 {
         // Fast contiguous path
-        let (dst_px, _) = dst.as_chunks_mut::<2>();
-        for (&s, d) in src.iter().zip(dst_px.iter_mut()) {
+        let src_used = height * in_stride;
+        let (dst_px, _) = dst[..required_dst].as_chunks_mut::<2>();
+        for (&s, d) in src[..src_used].iter().zip(dst_px.iter_mut()) {
             *d = (s as u16).to_le_bytes();
         }
     } else {

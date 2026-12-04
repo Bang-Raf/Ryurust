@@ -1,6 +1,6 @@
 # Known Issues
 
-Last reviewed: 2026-11-14.
+Last reviewed: 2026-12-04.
 
 This page lists what is still wrong or unfinished, followed by the issues
 fixed before the first public release (so reviewers know what changed and
@@ -24,6 +24,20 @@ the PR title.
 | `ryu-texture-astc` | Matching C# made decoding slower: about 3–8% per valid block, and 12–35% per invalid block, because blocks that used to be rejected early now go through the same steps as in C#. Real textures are almost all valid blocks; the Criterion benchmark uses random blocks (~94% invalid), so its numbers overstate the cost. See [BENCHMARKS.md](BENCHMARKS.md). |
 | `ryu-interval-tree` | At n = 128 the balanced tree is no faster than the old sorted array, and the slice query may be 5–15% slower (within benchmark noise). From a few hundred entries up it is clearly faster. |
 | `ryu-romfs-indexer` | **Only used with RomFS mods.** A game reads its own RomFS from the raw image (`OpenDataStorageByCurrentProcess`), so the emulator never looks up paths in it during play. The one place Ryubing does is `ModLoader.ApplyRomFsMods`, which locates every base-game file once when building a modded RomFS; that now uses the native index. Without RomFS mods the crate is not used. |
+
+### Incomplete & disabled-by-default crates (2026-12-04 audit)
+
+- **`ryu-shader-transpiler` (not live-wired, `DefaultOptimal = false`)**: Output is still an incomplete SPIR-V prototype; it is benchmarked in `RyurustBench` only and never wired into Ryubing's live Vulkan shader pipeline.
+- **8 wired crates disabled in `RYURUST_MODE=optimal` (`DefaultOptimal = false`)**:
+  - Measured slower or parity-neutral in `.NET 10` microbenchmarks (`RyurustBench`): `ryu-texture-matcher` (0.359x), `ryu-audio-mixer` (0.255x), `ryu-audio-fx` (1.012x), `ryu-tegra-mme` (0.398x), `ryu-vulkan-descriptors` (0.969x), `ryu-host1x-syncpoint` (0.255x), `ryu-kernel-sync` (0.769x).
+  - Measured regressive in real-game OpenGL ablations: `ryu-gal-queue` (`CircularSpanPool`, 1.085x microbench, improved `avgFps` and `1% Low` across all 3 runs when disabled via `RYURUST_DISABLE=ryu_gal_queue`).
+  - Partial call-site gating inside active crates: `ryu-audio-resampler` stays active for ADPCM (`2.238x`) and gates `Resample` to `>= 2048` samples (since 240-sample resample measured `0.698x`); `ryu-maxwell-state` wires `PipelineUid.Equals` (`15.405x`) while keeping `GetHashCode` in C# (`0.991x` in Rust).
+
+### Headless testing environment limits (2026-12-04)
+
+- **Headless Vulkan OOM on Intel LNL ANV (Mesa 26.2.7)**: With `--no-gui` on this host (`Intel Arc LNL`, Mesa 26.2.7, ~5.8–6.1 GiB available RAM), `VulkanWindow` fails at `TextureStorage..ctor` with `ErrorOutOfDeviceMemory` identically under both `RYURUST_MODE=off` and `RYURUST_MODE=all`. Real-game A/B benchmarking used `--graphics-backend OpenGl`.
+- **Wayland 1 Hz VSync throttling on OpenGL**: `OpenGLWindow` hardcoded `SDL_GL_SetSwapInterval(1)`, which caused GNOME Wayland / Mutter to throttle swap buffers to 1 Hz (`~999.7 ms/frame`) during unattended display blanking. The benchmark harness (`RYURUST_BENCH_SECONDS` / `RYURUST_BENCH_FRAMES`) now calls `SDL_GL_SetSwapInterval(0)` (normal interactive execution is unchanged).
+- **Per-title stability notes under headless OpenGL (`off` and `optimal` alike)**: *SLDENODY* segfaulted during OpenGL initialization in both `RYURUST_MODE=off` and `RYURUST_MODE=optimal`; *Another Eden Begins* hit Ryubing `GpuSyncpointTimeout` / `JitCacheExhaustion` anomalies (~5.7–5.9 FPS); *Super Mario Bros Jambore* hit clean benchmark completion (`47.0–47.8 avgFps`) followed on some runs by a teardown segfault at `Environment.Exit(0)` in both `off` and `optimal`. *Super Mario Party* completed every run cleanly at `~58 avgFps` with zero crashes or fallbacks.
 
 ### Code-quality debt
 
@@ -131,9 +145,16 @@ numbers in [PERFORMANCE_RESEARCH.md](PERFORMANCE_RESEARCH.md)):
   - `StateUpdateTracker`: register map filled, but never read.
 - **JIT bitmaps** call the native bitset helpers only from 32 words up, where
   they are faster.
-- Still native: ASTC decoding, the large JIT bitmaps, `ConstantBufferUpdater`,
-  the SurfaceFlinger free-slot search, motion fusion and the RomFS mod path.
-  The middle three have not been measured against C# yet.
+- **Still native (7 wrappers):**
+  - `ryu-texture-astc`: ASTC decoding in `AstcDecoder.TryDecodeToRgba8P` (1.6–2.1x faster, byte-identical).
+  - `ryu-tegra-swizzle`: `LayoutConverter` block-linear <-> linear conversion (new `NativeTegraSwizzle` wrapper; sequential for slices ≥ 4 KiB, parallel for ≥ 512 KiB; ~3.0–3.7x faster at 1024×1024 and 1920×1080 RGBA8). Excludes `bpp == 12`, where upstream `BlockLinearLayout` uses `x << TrailingZeroCount(12)` (`<< 2`) and bitmask `AlignUp(width, 5)` rather than true `12`-byte alignment; `ryu-tegra-swizzle`'s `align_up` also now handles non-power-of-two alignments cleanly for its own callers.
+  - `ryu-pixel-converter`: `PixelConverter` 16→32 bpp transcoding (`R5G6B5`, `R5G5B5`, `A1B5G5R5`, `R4G4B4A4`) gated at ≥ 4 KiB (new `NativePixelConverter` wrapper; ~4.0–4.8x faster than C#, byte-identical). `ConvertR4G4ToR4G4B4A4` stays in C# (SSE4.1 already at parity). Fixed `ryu-pixel-converter` rejecting tight `height * out_stride` buffers on odd widths (`dst.len() < src.len() * 2` when `out_stride < 2 * in_stride`).
+  - `ryu-buffer-diff`: `ConstantBufferUpdater`, now gated to `data.Length >= 4096` (avoids 4–8x slowdown on 64–256 B unchanged UBOs while keeping the ~1.5–1.8x CPU win and partial `BufferCache.ForceDirty` invalidation on large UBOs).
+  - `ryu-motion-fusion`: `MotionInput`, upgraded from `Marshal.GetDelegateForFunctionPointer` to `delegate* unmanaged[Cdecl]` (~3.6x faster than C#, up from ~1.9x).
+  - `ryu-jit-regalloc`: large JIT bitmaps (≥ 32 words).
+  - `ryu-romfs-indexer`: RomFS mod path lookup in `ModLoader.ApplyRomFsMods`.
+- **Unwired after measurement:** `ryu-surfaceflinger-queue` was removed from `BufferQueueCore`/`BufferQueueProducer`/`BufferQueueConsumer` after head-to-head testing showed 5 P/Invoke sync calls + the remaining C# count loop made it **5.0–8.1x slower** than upstream's single-pass C# loop (136–148 ns vs 18.4 ns at `maxBufferCount = 3`).
+- **`ryu-texture-bcn` (not yet wired):** 1.3–2.8x faster on `BC1`/`BC2`/`BC3`/`BC6Hu`/`BC7` at 1080p, but head-to-head byte-identity checks found mismatches vs `BCnDecoder` on non-multiple-of-4 dimensions (`13x17` for `BC4`/`BC5`/`BC6H`) and signed `BC6Hs` (`256x256`). Also exports 2D-only `(w, h)` rather than multi-mip/layer/3D `(depth, levels, layers)`. Keep unwired until fixed.
 
 ## Fixed in v0.1.2
 

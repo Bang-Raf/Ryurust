@@ -1,199 +1,139 @@
-using Ryujinx.Common.Logging;
+using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace Ryujinx.Graphics.Vulkan
 {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct NativeDescriptorBufferInfo
-    {
-        public ulong BufferHandle;
-        public ulong Offset;
-        public ulong Range;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct NativeDescriptorImageInfo
-    {
-        public ulong SamplerHandle;
-        public ulong ImageViewHandle;
-        public uint ImageLayout;
-        public uint Pad;
-    }
-
     public static unsafe class NativeVulkanDescriptors
     {
         private const string LibraryName = "ryu_vulkan_descriptors";
+        internal const bool DefaultOptimal = false;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct NativeDescriptorBufferInfo
+        {
+            public ulong BufferHandle;
+            public ulong Offset;
+            public ulong Range;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct NativeDescriptorImageInfo
+        {
+            public ulong SamplerHandle;
+            public ulong ImageViewHandle;
+            public uint ImageLayout;
+            public uint Pad;
+        }
 
         public const uint SetUniform = 0;
         public const uint SetStorage = 1;
         public const uint SetTexture = 2;
         public const uint SetImage = 3;
 
-        private delegate uint VersionFn();
-        private delegate IntPtr CreateFn();
-        private delegate void DestroyFn(IntPtr state);
-        private delegate void ResetFn(IntPtr state);
-        private delegate int UpdateBufferFn(IntPtr state, uint setType, uint index, ulong bufferHandle, ulong offset, ulong range);
-        private delegate int UpdateImageFn(IntPtr state, uint setType, uint index, ulong samplerHandle, ulong imageViewHandle, uint layout);
-        private delegate int FilterRedundantBuffersFn(IntPtr state, uint setType, uint* outIndices, NativeDescriptorBufferInfo* outInfos, nuint capacity, nuint* outCount);
-        private delegate int FilterRedundantImagesFn(IntPtr state, uint setType, uint* outIndices, NativeDescriptorImageInfo* outInfos, nuint capacity, nuint* outCount);
-        private delegate int PackTemplateSliceFn(IntPtr state, uint setType, uint binding, uint count, byte* outBuf, nuint outBufLen, nuint* outWritten);
-        private delegate int CommitAllFn(IntPtr state, uint setType);
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr> _create;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, void> _destroy;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, void> _reset;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint, ulong, ulong, ulong, int> _updateBuffer;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint, ulong, ulong, uint, int> _updateImage;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint*, NativeDescriptorBufferInfo*, nuint, nuint*, int> _filterBuffers;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint*, NativeDescriptorImageInfo*, nuint, nuint*, int> _filterImages;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint, uint, byte*, nuint, nuint*, int> _packTemplate;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, int> _commitAll;
 
-        private static readonly VersionFn _version;
-        private static readonly CreateFn _create;
-        private static readonly DestroyFn _destroy;
-        private static readonly ResetFn _reset;
-        private static readonly UpdateBufferFn _updateBuffer;
-        private static readonly UpdateImageFn _updateImage;
-        private static readonly FilterRedundantBuffersFn _filterRedundantBuffers;
-        private static readonly FilterRedundantImagesFn _filterRedundantImages;
-        private static readonly PackTemplateSliceFn _packTemplateSlice;
-        private static readonly CommitAllFn _commitAll;
-
+        private static readonly bool _loaded;
         private static readonly bool _isAvailable;
+        private static readonly int _runtimeId;
         private static string _loadedFrom;
         private static string _loadFailure;
         private static readonly List<string> _missingExports = [];
 
-        public static bool IsAvailable => _isAvailable;
+        public static bool IsLoaded => _loaded;
+        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
 
         static NativeVulkanDescriptors()
         {
+            uint? version = null;
             try
             {
-                IntPtr handle = LoadNativeLibrary();
+                IntPtr handle = RyurustRuntime.LoadNativeLibrary(LibraryName, Assembly.GetExecutingAssembly(), out _loadedFrom);
                 if (handle != IntPtr.Zero)
                 {
-                    _version = GetExport<VersionFn>(handle, "ryu_vulkan_descriptors_version");
-                    _create = GetExport<CreateFn>(handle, "ryu_vulkan_descriptors_create");
-                    _destroy = GetExport<DestroyFn>(handle, "ryu_vulkan_descriptors_destroy");
-                    _reset = GetExport<ResetFn>(handle, "ryu_vulkan_descriptors_reset");
-                    _updateBuffer = GetExport<UpdateBufferFn>(handle, "ryu_vulkan_descriptors_update_buffer");
-                    _updateImage = GetExport<UpdateImageFn>(handle, "ryu_vulkan_descriptors_update_image");
-                    _filterRedundantBuffers = GetExport<FilterRedundantBuffersFn>(handle, "ryu_vulkan_descriptors_filter_redundant_buffers");
-                    _filterRedundantImages = GetExport<FilterRedundantImagesFn>(handle, "ryu_vulkan_descriptors_filter_redundant_images");
-                    _packTemplateSlice = GetExport<PackTemplateSliceFn>(handle, "ryu_vulkan_descriptors_pack_template_slice");
-                    _commitAll = GetExport<CommitAllFn>(handle, "ryu_vulkan_descriptors_commit_all");
+                    _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_vulkan_descriptors_version");
+                    _create = (delegate* unmanaged[Cdecl]<IntPtr>)GetExportPtr(handle, "ryu_vulkan_descriptors_create");
+                    _destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)GetExportPtr(handle, "ryu_vulkan_descriptors_destroy");
+                    _reset = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, void>)GetExportPtr(handle, "ryu_vulkan_descriptors_reset");
+                    _updateBuffer = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint, ulong, ulong, ulong, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_update_buffer");
+                    _updateImage = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint, ulong, ulong, uint, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_update_image");
+                    _filterBuffers = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint*, NativeDescriptorBufferInfo*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_filter_redundant_buffers");
+                    _filterImages = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint*, NativeDescriptorImageInfo*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_filter_redundant_images");
+                    _packTemplate = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint, uint, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_pack_template_slice");
+                    _commitAll = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_commit_all");
 
-                    _isAvailable = _version != null && _create != null && _version() >= 0x00010000;
+                    if (_version != null)
+                    {
+                        version = _version();
+                    }
+
+                    _loaded = _version != null
+                        && _create != null
+                        && _destroy != null
+                        && _reset != null
+                        && _updateBuffer != null
+                        && _updateImage != null
+                        && _filterBuffers != null
+                        && _filterImages != null
+                        && _packTemplate != null
+                        && _commitAll != null
+                        && version >= 0x00010000;
                 }
             }
             catch (Exception e)
             {
-                _isAvailable = false;
+                _loaded = false;
                 _loadFailure = e.Message;
             }
 
-            LogLoadResult();
+            _isAvailable = _loaded && RyurustRuntime.IsEnabled(LibraryName, DefaultOptimal);
+            _runtimeId = RyurustRuntime.RegisterLibrary(LibraryName, _loaded, DefaultOptimal, _loaded ? "ok" : (_loadFailure ?? "unavailable"));
+            RyurustRuntime.LogLoadResult(LibraryName, version, _loadedFrom, _loadFailure, _missingExports, _loaded, _isAvailable);
         }
 
-        private static IntPtr LoadNativeLibrary()
-        {
-            string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
-            string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
-            string fileName = $"{prefix}{LibraryName}{ext}";
+        private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] probePaths = [
-                Path.Combine(baseDir, fileName),
-                Path.Combine(baseDir, "lib", fileName),
-                Path.Combine(baseDir, "runtimes", "linux-x64", "native", fileName),
-                Path.Combine(baseDir, "..", "linux_test_suite", "lib", fileName),
-                Path.Combine(baseDir, "..", "crates", "target", "release", fileName),
-                fileName
-            ];
-
-            foreach (string path in probePaths)
-            {
-                if (File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr h))
-                {
-                    _loadedFrom = path;
-                    return h;
-                }
-            }
-
-            if (NativeLibrary.TryLoad(LibraryName, Assembly.GetExecutingAssembly(), null, out IntPtr resolved))
-            {
-                _loadedFrom = $"{LibraryName} (system library path)";
-                return resolved;
-            }
-
-            return IntPtr.Zero;
-        }
-
-        private static T GetExport<T>(IntPtr handle, string name) where T : Delegate
-        {
-            if (NativeLibrary.TryGetExport(handle, name, out IntPtr address))
-            {
-                return Marshal.GetDelegateForFunctionPointer<T>(address);
-            }
-            _missingExports.Add(name);
-            return null;
-        }
-
-        private static void LogLoadResult()
-        {
-            if (_isAvailable)
-            {
-                uint version = _version();
-                string missing = _missingExports.Count == 0 ? string.Empty : $" (missing exports: {string.Join(", ", _missingExports)})";
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: using native {LibraryName} {version >> 16}.{version & 0xFFFF} from {_loadedFrom}{missing}");
-            }
-            else if (_loadedFrom == null && _loadFailure == null)
-            {
-                Logger.Info?.Print(LogClass.Application, $"Ryurust: {LibraryName} not found, using the C# implementation");
-            }
-            else
-            {
-                string reason = _loadFailure
-                    ?? (_missingExports.Count != 0 ? $"missing exports: {string.Join(", ", _missingExports)}" : "version too old");
-                Logger.Warning?.Print(LogClass.Application, $"Ryurust: {LibraryName} found at {_loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
-            }
-        }
-
-        public static IntPtr Create() => _create != null ? _create() : IntPtr.Zero;
-
-        public static void Destroy(IntPtr state) => _destroy?.Invoke(state);
-
-        public static void Reset(IntPtr state) => _reset?.Invoke(state);
+        public static IntPtr Create() => IsAvailable ? _create() : IntPtr.Zero;
+        public static void Destroy(IntPtr state) { if (state != IntPtr.Zero && _destroy != null) _destroy(state); }
+        public static void Reset(IntPtr state) { if (state != IntPtr.Zero && IsAvailable) _reset(state); }
 
         public static bool UpdateBuffer(IntPtr state, uint setType, uint index, ulong bufferHandle, ulong offset, ulong range)
         {
-            if (_updateBuffer == null || state == IntPtr.Zero)
-            {
-                return false;
-            }
-            return _updateBuffer(state, setType, index, bufferHandle, offset, range) > 0;
+            if (state == IntPtr.Zero || !IsAvailable) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            return _updateBuffer(state, setType, index, bufferHandle, offset, range) == 1;
         }
 
         public static bool UpdateImage(IntPtr state, uint setType, uint index, ulong samplerHandle, ulong imageViewHandle, uint layout)
         {
-            if (_updateImage == null || state == IntPtr.Zero)
-            {
-                return false;
-            }
-            return _updateImage(state, setType, index, samplerHandle, imageViewHandle, layout) > 0;
+            if (state == IntPtr.Zero || !IsAvailable) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            return _updateImage(state, setType, index, samplerHandle, imageViewHandle, layout) == 1;
         }
 
         public static int FilterRedundantBuffers(IntPtr state, uint setType, Span<uint> outIndices, Span<NativeDescriptorBufferInfo> outInfos, out int count)
         {
             count = 0;
-            if (_filterRedundantBuffers == null || state == IntPtr.Zero)
-            {
-                return -1;
-            }
-
-            nuint written = 0;
+            if (state == IntPtr.Zero || !IsAvailable) return -1;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            int cap = Math.Min(outIndices.Length, outInfos.Length);
+            nuint outCnt = 0;
             fixed (uint* pIdx = outIndices)
-            fixed (NativeDescriptorBufferInfo* pInfo = outInfos)
+            fixed (NativeDescriptorBufferInfo* pInf = outInfos)
             {
-                int res = _filterRedundantBuffers(state, setType, pIdx, pInfo, (nuint)outIndices.Length, &written);
-                count = (int)written;
+                int res = _filterBuffers(state, setType, pIdx, pInf, (nuint)cap, &outCnt);
+                count = (int)outCnt;
                 return res;
             }
         }
@@ -201,17 +141,15 @@ namespace Ryujinx.Graphics.Vulkan
         public static int FilterRedundantImages(IntPtr state, uint setType, Span<uint> outIndices, Span<NativeDescriptorImageInfo> outInfos, out int count)
         {
             count = 0;
-            if (_filterRedundantImages == null || state == IntPtr.Zero)
-            {
-                return -1;
-            }
-
-            nuint written = 0;
+            if (state == IntPtr.Zero || !IsAvailable) return -1;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            int cap = Math.Min(outIndices.Length, outInfos.Length);
+            nuint outCnt = 0;
             fixed (uint* pIdx = outIndices)
-            fixed (NativeDescriptorImageInfo* pInfo = outInfos)
+            fixed (NativeDescriptorImageInfo* pInf = outInfos)
             {
-                int res = _filterRedundantImages(state, setType, pIdx, pInfo, (nuint)outIndices.Length, &written);
-                count = (int)written;
+                int res = _filterImages(state, setType, pIdx, pInf, (nuint)cap, &outCnt);
+                count = (int)outCnt;
                 return res;
             }
         }
@@ -219,20 +157,22 @@ namespace Ryujinx.Graphics.Vulkan
         public static int PackTemplateSlice(IntPtr state, uint setType, uint binding, uint count, Span<byte> outBuf, out int written)
         {
             written = 0;
-            if (_packTemplateSlice == null || state == IntPtr.Zero)
+            if (state == IntPtr.Zero || !IsAvailable) return -1;
+            nuint outWritten = 0;
+            fixed (byte* pOut = outBuf)
             {
-                return -1;
-            }
-
-            nuint w = 0;
-            fixed (byte* pBuf = outBuf)
-            {
-                int res = _packTemplateSlice(state, setType, binding, count, pBuf, (nuint)outBuf.Length, &w);
-                written = (int)w;
+                int res = _packTemplate(state, setType, binding, count, pOut, (nuint)outBuf.Length, &outWritten);
+                written = (int)outWritten;
                 return res;
             }
         }
 
-        public static void CommitAll(IntPtr state, uint setType) => _commitAll?.Invoke(state, setType);
+        public static void CommitAll(IntPtr state, uint setType)
+        {
+            if (state != IntPtr.Zero && IsAvailable)
+            {
+                _commitAll(state, setType);
+            }
+        }
     }
 }

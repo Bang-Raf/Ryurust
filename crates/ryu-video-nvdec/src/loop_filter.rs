@@ -180,6 +180,11 @@ pub fn filter4(mask: i8, thresh: u8, op1: &mut u8, op0: &mut u8, oq0: &mut u8, o
 
     *oq0 = (clamp_sbyte(qs0 as i32 - filter1 as i32) as u8) ^ 0x80;
     *op0 = (clamp_sbyte(ps0 as i32 + filter2 as i32) as u8) ^ 0x80;
+
+    // Outer tap adjustments
+    let outer_filter = (round_power_of_two(filter1 as i64, 1) as i8) & !hev;
+    *oq1 = (clamp_sbyte(qs1 as i32 - outer_filter as i32) as u8) ^ 0x80;
+    *op1 = (clamp_sbyte(ps1 as i32 + outer_filter as i32) as u8) ^ 0x80;
 }
 
 #[allow(clippy::too_many_arguments)] // one parameter per tap, mirroring the libvpx / C# Vp9 loop filter helper
@@ -296,18 +301,21 @@ pub fn filter16(
             4,
         ) as u8;
         *oq2 = round_power_of_two(
-            p4 + p3 + p2 + p1 + p0 + q0 + q1 + (q2 * 2) + q3 + q4 + q5 + (q7 * 3),
+            p4 + p3 + p2 + p1 + p0 + q0 + q1 + (q2 * 2) + q3 + q4 + q5 + q6 + (q7 * 3),
             4,
         ) as u8;
         *oq3 = round_power_of_two(
-            p3 + p2 + p1 + p0 + q0 + q1 + q2 + (q3 * 2) + q4 + q5 + (q7 * 4),
+            p3 + p2 + p1 + p0 + q0 + q1 + q2 + (q3 * 2) + q4 + q5 + q6 + (q7 * 4),
             4,
         ) as u8;
         *oq4 = round_power_of_two(
-            p2 + p1 + p0 + q0 + q1 + q2 + q3 + (q4 * 2) + q5 + (q7 * 5),
+            p2 + p1 + p0 + q0 + q1 + q2 + q3 + (q4 * 2) + q5 + q6 + (q7 * 5),
             4,
         ) as u8;
-        *oq5 = round_power_of_two(p1 + p0 + q0 + q1 + q2 + q3 + q4 + (q5 * 2) + (q7 * 6), 4) as u8;
+        *oq5 = round_power_of_two(
+            p1 + p0 + q0 + q1 + q2 + q3 + q4 + (q5 * 2) + q6 + (q7 * 6),
+            4,
+        ) as u8;
         *oq6 = round_power_of_two(p0 + q0 + q1 + q2 + q3 + q4 + q5 + (q6 * 2) + (q7 * 7), 4) as u8;
     } else {
         filter8(mask, thresh, flat, op3, op2, op1, op0, oq0, oq1, oq2, oq3);
@@ -326,7 +334,7 @@ pub fn lpf_horizontal_4(
     limit: u8,
     thresh: u8,
 ) {
-    if offset < 4 * pitch || offset + 4 * pitch > s.len() {
+    if pitch < 8 || offset < 4 * pitch || offset + 4 * pitch > s.len() {
         return;
     }
 
@@ -407,7 +415,7 @@ pub fn lpf_horizontal_8(
     limit: u8,
     thresh: u8,
 ) {
-    if offset < 4 * pitch || offset + 4 * pitch > s.len() {
+    if pitch < 8 || offset < 4 * pitch || offset + 4 * pitch > s.len() {
         return;
     }
 
@@ -512,7 +520,7 @@ pub fn lpf_horizontal_16(
     limit: u8,
     thresh: u8,
 ) {
-    if offset < 8 * pitch || offset + 8 * pitch > s.len() {
+    if pitch < 8 || offset < 8 * pitch || offset + 8 * pitch > s.len() {
         return;
     }
 

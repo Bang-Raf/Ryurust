@@ -369,14 +369,17 @@ pub unsafe extern "C" fn ryu_dsp_double_biquad_filter_and_mix(
     if n == 0 {
         return DSP_STATUS_OK;
     }
-    // In-place calls (`output == input`) take a copy of the input first so that no `&[f32]`
-    // aliases the `&mut [f32]`; these cascades are rare enough that the copy is acceptable.
+    let mut stack_buf = [0.0f32; 1024];
     let input_copy;
     let src: &[f32] = if std::ptr::eq(output.cast_const(), input) {
-        // SAFETY: caller guarantees `n` valid floats at `input`; the shared slice is dropped
-        // (copied out) before the mutable slice over the same memory is created.
-        input_copy = slice::from_raw_parts(input, n).to_vec();
-        &input_copy
+        if n <= stack_buf.len() {
+            // SAFETY: caller guarantees `n` valid floats at `input`.
+            stack_buf[..n].copy_from_slice(slice::from_raw_parts(input, n));
+            &stack_buf[..n]
+        } else {
+            input_copy = slice::from_raw_parts(input, n).to_vec();
+            &input_copy
+        }
     } else {
         // SAFETY: caller guarantees `n` valid floats at `input`, disjoint from `output`.
         slice::from_raw_parts(input, n)
@@ -431,14 +434,17 @@ pub unsafe extern "C" fn ryu_dsp_double_biquad_filter_and_mix_ramp(
         }
         return DSP_STATUS_OK;
     }
-    // In-place calls (`output == input`) take a copy of the input first so that no `&[f32]`
-    // aliases the `&mut [f32]`; these cascades are rare enough that the copy is acceptable.
+    let mut stack_buf = [0.0f32; 1024];
     let input_copy;
     let src: &[f32] = if std::ptr::eq(output.cast_const(), input) {
-        // SAFETY: caller guarantees `n` valid floats at `input`; the shared slice is dropped
-        // (copied out) before the mutable slice over the same memory is created.
-        input_copy = slice::from_raw_parts(input, n).to_vec();
-        &input_copy
+        if n <= stack_buf.len() {
+            // SAFETY: caller guarantees `n` valid floats at `input`.
+            stack_buf[..n].copy_from_slice(slice::from_raw_parts(input, n));
+            &stack_buf[..n]
+        } else {
+            input_copy = slice::from_raw_parts(input, n).to_vec();
+            &input_copy
+        }
     } else {
         // SAFETY: caller guarantees `n` valid floats at `input`, disjoint from `output`.
         slice::from_raw_parts(input, n)
@@ -486,14 +492,17 @@ pub unsafe extern "C" fn ryu_dsp_multi_tap_biquad_filter(
     if n == 0 {
         return DSP_STATUS_OK;
     }
-    // In-place calls (`output == input`) take a copy of the input first so that no `&[f32]`
-    // aliases the `&mut [f32]`; these cascades are rare enough that the copy is acceptable.
+    let mut stack_buf = [0.0f32; 1024];
     let input_copy;
     let src: &[f32] = if std::ptr::eq(output.cast_const(), input) {
-        // SAFETY: caller guarantees `n` valid floats at `input`; the shared slice is dropped
-        // (copied out) before the mutable slice over the same memory is created.
-        input_copy = slice::from_raw_parts(input, n).to_vec();
-        &input_copy
+        if n <= stack_buf.len() {
+            // SAFETY: caller guarantees `n` valid floats at `input`.
+            stack_buf[..n].copy_from_slice(slice::from_raw_parts(input, n));
+            &stack_buf[..n]
+        } else {
+            input_copy = slice::from_raw_parts(input, n).to_vec();
+            &input_copy
+        }
     } else {
         // SAFETY: caller guarantees `n` valid floats at `input`, disjoint from `output`.
         slice::from_raw_parts(input, n)
