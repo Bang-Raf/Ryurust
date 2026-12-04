@@ -207,9 +207,12 @@ unsafe fn blend_row_avx2(
                 _mm256_mullo_epi32(vb, v_c22),
             );
 
-            out_r = _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_r, v_rshift), v_c03));
-            out_g = _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_g, v_rshift), v_c13));
-            out_b = _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_b, v_rshift), v_c23));
+            out_r =
+                _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_r, v_rshift), v_c03));
+            out_g =
+                _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_g, v_rshift), v_c13));
+            out_b =
+                _mm256_srai_epi32::<8>(_mm256_add_epi32(_mm256_sra_epi32(out_b, v_rshift), v_c23));
 
             out_r = _mm256_min_epi32(_mm256_max_epi32(out_r, v_low), v_high);
             out_g = _mm256_min_epi32(_mm256_max_epi32(out_g, v_low), v_high);

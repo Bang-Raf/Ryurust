@@ -130,12 +130,7 @@ pub fn deinterlace_motion_adaptive(
             #[cfg(target_arch = "x86_64")]
             if is_x86_feature_detected!("avx2") && width >= 32 {
                 deinterlace_motion_adaptive_avx2(
-                    curr_row,
-                    other_row,
-                    prev_row,
-                    next_row,
-                    &mut x,
-                    width,
+                    curr_row, other_row, prev_row, next_row, &mut x, width,
                 );
             }
 

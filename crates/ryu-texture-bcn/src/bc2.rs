@@ -1,8 +1,8 @@
 //! BC2 (DXT3) texture decompression: explicit 4-bit alpha + BC1 RGB.
 
-use crate::bc1::{bc23_lerp_rgb2, bc23_lerp_rgb3, convert_rgb565_to_rgb888};
 #[cfg(target_arch = "x86_64")]
 use crate::bc1::decode_rgb_indices_avx2;
+use crate::bc1::{bc23_lerp_rgb2, bc23_lerp_rgb3, convert_rgb565_to_rgb888};
 use crate::block::store_tile;
 
 #[inline(always)]

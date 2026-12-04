@@ -65,7 +65,8 @@ pub fn resample_default(
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("sse4.1") && n >= 4 {
         // Compute a conservative upper bound on how many input samples the 4-wide SIMD loop needs.
-        let max_advance = ((frac as f64) + (n as f64) * (ratio.max(0.0) as f64)).ceil() as usize + 8;
+        let max_advance =
+            ((frac as f64) + (n as f64) * (ratio.max(0.0) as f64)).ceil() as usize + 8;
         if input.len() >= max_advance {
             // SAFETY: SSE4.1 is verified, `input.len() >= max_advance` covers all `input_idx + 4` loads,
             // and `output.len() >= n`.
@@ -97,10 +98,26 @@ pub fn resample_default(
             )
         } else {
             (
-                if input_idx < input.len() { input[input_idx] as f32 } else { 0.0 },
-                if input_idx + 1 < input.len() { input[input_idx + 1] as f32 } else { 0.0 },
-                if input_idx + 2 < input.len() { input[input_idx + 2] as f32 } else { 0.0 },
-                if input_idx + 3 < input.len() { input[input_idx + 3] as f32 } else { 0.0 },
+                if input_idx < input.len() {
+                    input[input_idx] as f32
+                } else {
+                    0.0
+                },
+                if input_idx + 1 < input.len() {
+                    input[input_idx + 1] as f32
+                } else {
+                    0.0
+                },
+                if input_idx + 2 < input.len() {
+                    input[input_idx + 2] as f32
+                } else {
+                    0.0
+                },
+                if input_idx + 3 < input.len() {
+                    input[input_idx + 3] as f32
+                } else {
+                    0.0
+                },
             )
         };
 
@@ -162,10 +179,18 @@ unsafe fn resample_default_sse41(
         let p2 = _mm_loadu_ps(param_ptr.add(base2));
         let p3 = _mm_loadu_ps(param_ptr.add(base3));
 
-        let i0 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(in_ptr.add(idx0) as *const __m128i)));
-        let i1 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(in_ptr.add(idx1) as *const __m128i)));
-        let i2 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(in_ptr.add(idx2) as *const __m128i)));
-        let i3 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(in_ptr.add(idx3) as *const __m128i)));
+        let i0 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(
+            in_ptr.add(idx0) as *const __m128i
+        )));
+        let i1 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(
+            in_ptr.add(idx1) as *const __m128i
+        )));
+        let i2 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(
+            in_ptr.add(idx2) as *const __m128i
+        )));
+        let i3 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(
+            in_ptr.add(idx3) as *const __m128i
+        )));
 
         let m0 = _mm_mul_ps(i0, p0);
         let m1 = _mm_mul_ps(i1, p1);
@@ -207,7 +232,8 @@ pub fn resample_high(
 
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
-        let max_advance = ((frac as f64) + (n as f64) * (ratio.max(0.0) as f64)).ceil() as usize + 8;
+        let max_advance =
+            ((frac as f64) + (n as f64) * (ratio.max(0.0) as f64)).ceil() as usize + 8;
         if input.len() >= max_advance {
             // SAFETY: AVX2 is verified and `input.len() >= max_advance` covers all 8-sample loads.
             unsafe {

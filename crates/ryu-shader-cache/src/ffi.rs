@@ -239,16 +239,19 @@ mod tests {
             assert_eq!(ryu_shader_cache_crc32(ptr::null(), 64), 0);
 
             // Verify TOCS 8B offset parsing and TOCG v1.1 parsing.
-            let mut tocs = vec![0u8; 48];
+            let mut tocs = [0u8; 48];
             tocs[0..4].copy_from_slice(&TOCS_MAGIC.to_le_bytes());
             tocs[4..8].copy_from_slice(&FILE_FORMAT_VERSION_PACKED.to_le_bytes());
             tocs[32..40].copy_from_slice(&0x1000u64.to_le_bytes());
             tocs[40..48].copy_from_slice(&0x2400u64.to_le_bytes());
             let mut offs = [0u64; 4];
-            assert_eq!(ryu_shader_cache_parse_shared_toc(tocs.as_ptr(), tocs.len(), offs.as_mut_ptr(), 4), 2);
+            assert_eq!(
+                ryu_shader_cache_parse_shared_toc(tocs.as_ptr(), tocs.len(), offs.as_mut_ptr(), 4),
+                2
+            );
             assert_eq!(&offs[..2], &[0x1000, 0x2400]);
 
-            let mut tocg = vec![0u8; 48];
+            let mut tocg = [0u8; 48];
             tocg[0..4].copy_from_slice(&TOCG_MAGIC.to_le_bytes());
             tocg[4..8].copy_from_slice(&GUEST_FILE_FORMAT_VERSION_PACKED.to_le_bytes());
             tocg[12..16].copy_from_slice(&1u32.to_le_bytes());
@@ -257,11 +260,30 @@ mod tests {
             tocg[40..44].copy_from_slice(&16u32.to_le_bytes());
             tocg[44..48].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
             let mut gh = TocGuestHeader::default();
-            assert_eq!(ryu_shader_cache_validate_guest_toc(tocg.as_ptr(), tocg.len(), &mut gh), 0);
+            assert_eq!(
+                ryu_shader_cache_validate_guest_toc(tocg.as_ptr(), tocg.len(), &mut gh),
+                0
+            );
             assert_eq!(gh.modifications_count, 1);
             let mut gentries = [TocGuestEntry::default(); 2];
-            assert_eq!(ryu_shader_cache_parse_guest_toc(tocg.as_ptr(), tocg.len(), gentries.as_mut_ptr(), 2), 1);
-            assert_eq!(gentries[0], TocGuestEntry { offset: 64, code_size: 128, cb1_data_size: 16, hash: 0xDEAD_BEEF });
+            assert_eq!(
+                ryu_shader_cache_parse_guest_toc(
+                    tocg.as_ptr(),
+                    tocg.len(),
+                    gentries.as_mut_ptr(),
+                    2
+                ),
+                1
+            );
+            assert_eq!(
+                gentries[0],
+                TocGuestEntry {
+                    offset: 64,
+                    code_size: 128,
+                    cb1_data_size: 16,
+                    hash: 0xDEAD_BEEF
+                }
+            );
         }
     }
 }

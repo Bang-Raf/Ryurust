@@ -93,7 +93,11 @@ pub fn decode_bc1_block(input: &[u8; 8], output: &mut [u32; 16]) {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
-pub(crate) unsafe fn decode_rgb_indices_avx2(clut: &[u32; 4], indices_u32: u32, output: &mut [u32; 16]) {
+pub(crate) unsafe fn decode_rgb_indices_avx2(
+    clut: &[u32; 4],
+    indices_u32: u32,
+    output: &mut [u32; 16],
+) {
     let v_clut = _mm256_castsi128_si256(_mm_loadu_si128(clut.as_ptr() as *const __m128i));
     let shifts0 = _mm256_set_epi32(14, 12, 10, 8, 6, 4, 2, 0);
     let shifts1 = _mm256_set_epi32(30, 28, 26, 24, 22, 20, 18, 16);

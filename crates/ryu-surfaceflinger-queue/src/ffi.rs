@@ -527,11 +527,22 @@ mod tests {
             v2_buf[0..4].copy_from_slice(&8u32.to_le_bytes()); // payload_size = 8
             v2_buf[4..8].copy_from_slice(&24u32.to_le_bytes()); // payload_offset = 24
             let mut rel_pos = 0u32;
-            assert_eq!(ryu_sf_parcel_write_i32_v2(v2_buf.as_mut_ptr(), v2_buf.len(), &mut rel_pos, 0x1234_5678), 1);
+            assert_eq!(
+                ryu_sf_parcel_write_i32_v2(
+                    v2_buf.as_mut_ptr(),
+                    v2_buf.len(),
+                    &mut rel_pos,
+                    0x1234_5678
+                ),
+                1
+            );
             assert_eq!(rel_pos, 4);
             rel_pos = 0;
             let mut out_v2 = 0i32;
-            assert_eq!(ryu_sf_parcel_read_i32_v2(v2_buf.as_ptr(), v2_buf.len(), &mut rel_pos, &mut out_v2), 1);
+            assert_eq!(
+                ryu_sf_parcel_read_i32_v2(v2_buf.as_ptr(), v2_buf.len(), &mut rel_pos, &mut out_v2),
+                1
+            );
             assert_eq!(out_v2, 0x1234_5678);
             assert_eq!(rel_pos, 4);
 
@@ -543,7 +554,13 @@ mod tests {
             assert_eq!(ryu_sf_queue_acquire_buffer(q2, &mut item), 1);
             ryu_sf_queue_free_slot(q2, s);
             let mut c_free = 0u32;
-            ryu_sf_queue_get_counts(q2, &mut c_free, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            ryu_sf_queue_get_counts(
+                q2,
+                &mut c_free,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
             assert_eq!(c_free, 4);
             assert_eq!(ryu_sf_queue_find_free_slot(q2, 4), 1); // slots 1..3 have frame 0 < u32::MAX
             ryu_sf_queue_destroy(q2);

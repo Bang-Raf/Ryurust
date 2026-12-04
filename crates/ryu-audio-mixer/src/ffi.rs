@@ -120,13 +120,24 @@ pub unsafe extern "C" fn ryu_audio_mix_ramp_grouped(
         let in_off = ii * sample_count;
         let out_off = oi * sample_count;
         if ii == oi {
-            last_out[ch] = mix_ramp_in_place(&mut mix_bufs[out_off..out_off + sample_count], vol0, vol1);
+            last_out[ch] =
+                mix_ramp_in_place(&mut mix_bufs[out_off..out_off + sample_count], vol0, vol1);
         } else if ii < oi {
             let (lo, hi) = mix_bufs.split_at_mut(out_off);
-            last_out[ch] = mix_ramp(&mut hi[..sample_count], &lo[in_off..in_off + sample_count], vol0, vol1);
+            last_out[ch] = mix_ramp(
+                &mut hi[..sample_count],
+                &lo[in_off..in_off + sample_count],
+                vol0,
+                vol1,
+            );
         } else {
             let (lo, hi) = mix_bufs.split_at_mut(in_off);
-            last_out[ch] = mix_ramp(&mut lo[out_off..out_off + sample_count], &hi[..sample_count], vol0, vol1);
+            last_out[ch] = mix_ramp(
+                &mut lo[out_off..out_off + sample_count],
+                &hi[..sample_count],
+                vol0,
+                vol1,
+            );
         }
     }
 

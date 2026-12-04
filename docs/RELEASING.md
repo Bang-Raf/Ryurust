@@ -17,12 +17,15 @@ Ryurust doesn't fork the whole Ryubing repository. Instead:
 - [`integration/ryubing/BASE`](../integration/ryubing/BASE) pins the upstream
   Ryubing tag and commit (currently `Canary-1.3.352`, `a61a426`).
 - [`integration/ryubing/ryurust-integration.patch`](../integration/ryubing/ryurust-integration.patch)
-  holds every C# change: the 16 `Native*.cs` wrappers (identical to
-  `bindings/csharp/`) and the call sites that use them, each guarded by
-  `IsAvailable` with the original C# code as fallback.
+  holds every C# change: all 32 `Native*.cs` wrappers plus `RyurustRuntime.cs`
+  (identical to `bindings/csharp/`) and the 31 live-wired call sites, each
+  guarded by `IsAvailable` with the original C# code as fallback
+  (`ryu-shader-transpiler` remains un-wired).
 - [`integration/ryubing/ACTIVE_LIBS`](../integration/ryubing/ACTIVE_LIBS)
-  lists the 7 active libraries built and shipped in `lib/` (unused and
-  prototype crates are excluded from release packages).
+  lists the 23 verified optimal libraries built and shipped in `lib/` by
+  default (while [`integration/ryubing/ALL_LIBS`](../integration/ryubing/ALL_LIBS)
+  lists all 31 safe wired libraries for `RYURUST_MODE=all` experimentation;
+  regressive/neutral and prototype crates are excluded from release packages).
 - [`scripts/package-linux.sh`](../scripts/package-linux.sh) clones that tag,
   checks the commit, applies the patch, builds those active crates and Ryubing,
   checks their exports with `--libs-file integration/ryubing/ACTIVE_LIBS`, and

@@ -147,7 +147,8 @@ pub(crate) fn store_tile<T: TexelLe>(
         for ty in 0..bh {
             let start = ((y_base + ty) * stride_texels + x_base) * T::SIZE;
             let src_off = ty * 4 * T::SIZE;
-            dst[start..start + row_bytes].copy_from_slice(&tile_bytes[src_off..src_off + row_bytes]);
+            dst[start..start + row_bytes]
+                .copy_from_slice(&tile_bytes[src_off..src_off + row_bytes]);
         }
     }
 

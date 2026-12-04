@@ -219,10 +219,16 @@ mod tests {
 
             let mut h1 = 0u32;
             assert_eq!(ryu_syncpt_increment_when_done(seq, 0, 9, &mut h1), 0);
-            assert_eq!(ryu_syncpt_increment_and_drain(seq, 2, dst.as_mut_ptr(), 4), 1);
+            assert_eq!(
+                ryu_syncpt_increment_and_drain(seq, 2, dst.as_mut_ptr(), 4),
+                1
+            );
             assert_eq!(dst[0], 1);
             // h1 blocks id=2 until signalled, then signal_done_and_drain emits [9, 2].
-            assert_eq!(ryu_syncpt_signal_done_and_drain(seq, h1, dst.as_mut_ptr(), 4), 2);
+            assert_eq!(
+                ryu_syncpt_signal_done_and_drain(seq, h1, dst.as_mut_ptr(), 4),
+                2
+            );
             assert_eq!(&dst[..2], &[9, 2]);
             ryu_syncpt_destroy(seq);
         }

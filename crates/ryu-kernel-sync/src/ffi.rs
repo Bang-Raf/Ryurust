@@ -318,7 +318,10 @@ mod tests {
             assert_eq!(ryu_arbiter_get_waiter_count(reg, 0x1000), 1);
             assert_eq!(ryu_arbiter_insert_waiter(reg, 0x1000, 2, 10), 0);
             assert_eq!(ryu_arbiter_update_priority(reg, 0x1000, 2, -5), 1);
-            assert_eq!(ryu_arbiter_wake_waiters(reg, 0x1000, 2, woken.as_mut_ptr(), 4), 2);
+            assert_eq!(
+                ryu_arbiter_wake_waiters(reg, 0x1000, 2, woken.as_mut_ptr(), 4),
+                2
+            );
             assert_eq!(&woken[..2], &[2, 1]);
             ryu_arbiter_destroy(reg);
 
@@ -329,7 +332,10 @@ mod tests {
             assert_eq!(ryu_arbiter_unsync_insert_waiter(u, 0x2000, 20, 10), 0);
             assert_eq!(ryu_arbiter_unsync_update_priority(u, 0x2000, 20, 1), 1);
             assert_eq!(ryu_arbiter_unsync_compute_modify_addend(u, 0x2000, 1), 0);
-            assert_eq!(ryu_arbiter_unsync_wake_waiters(u, 0x2000, 2, woken.as_mut_ptr(), 4), 2);
+            assert_eq!(
+                ryu_arbiter_unsync_wake_waiters(u, 0x2000, 2, woken.as_mut_ptr(), 4),
+                2
+            );
             assert_eq!(&woken[..2], &[20, 10]);
             assert_eq!(ryu_arbiter_unsync_clear(u), 0);
             ryu_arbiter_destroy_unsync(u);

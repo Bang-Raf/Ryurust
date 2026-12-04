@@ -407,12 +407,21 @@ fn test_find_by_start_ffi() {
         ryu_interval_tree_insert(tree, 0x2000, 0x4000, 22);
         ryu_interval_tree_insert(tree, 0x3000, 0x5000, 30);
 
-        assert_eq!(ryu_interval_tree_find_by_start(std::ptr::null(), 0x2000, out.as_mut_ptr(), 4), 0);
-        assert_eq!(ryu_interval_tree_find_by_start(tree, 0x2000, std::ptr::null_mut(), 0), 3);
+        assert_eq!(
+            ryu_interval_tree_find_by_start(std::ptr::null(), 0x2000, out.as_mut_ptr(), 4),
+            0
+        );
+        assert_eq!(
+            ryu_interval_tree_find_by_start(tree, 0x2000, std::ptr::null_mut(), 0),
+            3
+        );
         let n = ryu_interval_tree_find_by_start(tree, 0x2000, out.as_mut_ptr(), 4);
         assert_eq!(n, 3);
         assert_eq!(&out[..3], &[21, 20, 22]);
-        assert_eq!(ryu_interval_tree_find_by_start(tree, 0x9999, out.as_mut_ptr(), 4), 0);
+        assert_eq!(
+            ryu_interval_tree_find_by_start(tree, 0x9999, out.as_mut_ptr(), 4),
+            0
+        );
         ryu_interval_tree_destroy(tree);
     }
 }

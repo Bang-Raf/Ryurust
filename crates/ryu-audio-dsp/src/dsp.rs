@@ -107,7 +107,13 @@ pub(crate) fn mix_io<I: SampleIo>(io: &mut I, volume: f32) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx")]
-unsafe fn mix_avx_ptrs(out_ptr: *mut f32, in_ptr: *const f32, count: usize, volume: f32, ceil_vec: bool) {
+unsafe fn mix_avx_ptrs(
+    out_ptr: *mut f32,
+    in_ptr: *const f32,
+    count: usize,
+    volume: f32,
+    ceil_vec: bool,
+) {
     let chunks = count / 8;
     let v_vol = _mm256_set1_ps(volume);
     let mut offset = 0usize;
@@ -130,7 +136,13 @@ unsafe fn mix_avx_ptrs(out_ptr: *mut f32, in_ptr: *const f32, count: usize, volu
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx")]
-unsafe fn volume_avx_ptrs(out_ptr: *mut f32, in_ptr: *const f32, count: usize, volume: f32, ceil_vec: bool) {
+unsafe fn volume_avx_ptrs(
+    out_ptr: *mut f32,
+    in_ptr: *const f32,
+    count: usize,
+    volume: f32,
+    ceil_vec: bool,
+) {
     let chunks = count / 8;
     let v_vol = _mm256_set1_ps(volume);
     let mut offset = 0usize;

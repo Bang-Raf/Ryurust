@@ -115,7 +115,8 @@ pub unsafe extern "C" fn ryu_mme_execute_v2(
     };
 
     let mut interpreter = MmeInterpreter::new();
-    let (emitted, fifo_consumed, flags) = interpreter.execute_v2(code, arg0, fifo, registers, out_calls);
+    let (emitted, fifo_consumed, flags) =
+        interpreter.execute_v2(code, arg0, fifo, registers, out_calls);
     *out_calls_count = emitted;
     if !out_fifo_consumed.is_null() {
         *out_fifo_consumed = fifo_consumed;

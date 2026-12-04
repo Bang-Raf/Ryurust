@@ -244,11 +244,29 @@ pub unsafe extern "C" fn ryu_biquad_process_double_and_mix(
             &heap_buf
         };
         let out_slice = slice::from_raw_parts_mut(output, sample_count);
-        process_double_biquad_filter_and_mix(p0, p1, s0, s1, out_slice, in_copy, sample_count, volume);
+        process_double_biquad_filter_and_mix(
+            p0,
+            p1,
+            s0,
+            s1,
+            out_slice,
+            in_copy,
+            sample_count,
+            volume,
+        );
     } else {
         let in_slice = slice::from_raw_parts(input, sample_count);
         let out_slice = slice::from_raw_parts_mut(output, sample_count);
-        process_double_biquad_filter_and_mix(p0, p1, s0, s1, out_slice, in_slice, sample_count, volume);
+        process_double_biquad_filter_and_mix(
+            p0,
+            p1,
+            s0,
+            s1,
+            out_slice,
+            in_slice,
+            sample_count,
+            volume,
+        );
     }
     0
 }

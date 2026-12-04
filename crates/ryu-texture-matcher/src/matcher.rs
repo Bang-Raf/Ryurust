@@ -87,8 +87,7 @@ pub fn format_matches(
         if lhs_format == 48 && rhs_format == 0 {
             // S8Uint == R8Unorm
             return TextureMatchQuality::FormatAlias;
-        } else if (lhs_format == 52 || lhs_format == 50 || lhs_format == 146) && rhs_format == 143
-        {
+        } else if (lhs_format == 52 || lhs_format == 50 || lhs_format == 146) && rhs_format == 143 {
             // D24UnormS8Uint / S8UintD24Unorm / X8UintD24Unorm == B8G8R8A8Unorm
             return TextureMatchQuality::FormatAlias;
         } else if lhs_format == 53 && rhs_format == 21 {
