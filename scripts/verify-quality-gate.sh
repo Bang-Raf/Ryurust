@@ -160,13 +160,13 @@ python3 "$ROOT/scripts/check-exports.py" \
     --libs-file "$INTEGRATION/ALL_LIBS"
 
 echo "==> [Gate 5/5] .NET 10 RyurustBench parity and regression suite"
-dotnet run --project "$ROOT/benches/csharp-bench/RyurustBench.csproj" -c Release -- --json "$TMP_JSON"
+dotnet restore "$ROOT/benches/csharp-bench/RyurustBench.csproj" --configfile "$ROOT/benches/csharp-bench/nuget.config"
+dotnet run --no-restore --project "$ROOT/benches/csharp-bench/RyurustBench.csproj" -c Release -- --json "$TMP_JSON"
 
-if [ "$CI_MODE" -eq 0 ]; then
-    python3 - "$TMP_JSON" "$INTEGRATION/ACTIVE_LIBS" <<'PY'
+python3 - "$TMP_JSON" "$INTEGRATION/ACTIVE_LIBS" "$CI_MODE" <<'PY'
 import json, sys
 
-json_path, libs_path = sys.argv[1], sys.argv[2]
+json_path, libs_path, ci_mode = sys.argv[1], sys.argv[2], int(sys.argv[3])
 with open(json_path, "r", encoding="utf-8") as f:
     rows = json.load(f)
 
@@ -191,17 +191,20 @@ for crate in active_crates:
     if not cases:
         failures.append(f"active crate {crate} has no RyurustBench cases")
         continue
-    best = max(c["speedup"] for c in cases)
-    if best <= 1.0:
-        failures.append(f"active crate {crate} best speedup {best:.2f}x <= 1.0x")
+    if ci_mode == 0:
+        best = max(c["speedup"] for c in cases)
+        if best <= 1.0:
+            failures.append(f"active crate {crate} best speedup {best:.2f}x <= 1.0x")
 
 if failures:
     for msg in failures:
         print(f"GATE FAILURE: {msg}", file=sys.stderr)
     raise SystemExit(1)
 
-print(f"Verified {len(active_crates)} active crates meet parity and speedup > 1.0x")
+if ci_mode == 0:
+    print(f"Verified {len(active_crates)} active crates meet parity and speedup > 1.0x")
+else:
+    print(f"Verified {len(active_crates)} active crates meet parity in CI mode")
 PY
-fi
 
 echo "==> All 5 Ryurust quality gates PASSED"
