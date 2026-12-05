@@ -1,6 +1,8 @@
 using Ryujinx.Common.Logging;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -31,6 +33,7 @@ namespace Ryujinx.Common
 
         public static readonly RuntimeMode Mode;
         public static readonly bool StatsEnabled;
+        public static readonly bool BootProfileEnabled;
         public static volatile bool BypassNative;
 
         private static readonly HashSet<string> _onlySet;
@@ -58,6 +61,9 @@ namespace Ryujinx.Common
 
             string statsStr = Environment.GetEnvironmentVariable("RYURUST_STATS")?.Trim().ToLowerInvariant();
             StatsEnabled = statsStr is "1" or "true" or "yes";
+
+            string bootStr = Environment.GetEnvironmentVariable("RYURUST_BOOT_PROFILE")?.Trim().ToLowerInvariant();
+            BootProfileEnabled = bootStr is "1" or "true" or "yes";
 
             _onlySet = ParseList(Environment.GetEnvironmentVariable("RYURUST_ONLY"));
             _enableSet = ParseList(Environment.GetEnvironmentVariable("RYURUST_ENABLE"));
@@ -253,6 +259,47 @@ namespace Ryujinx.Common
                     ?? (missingExports.Count != 0 ? $"missing exports: {string.Join(", ", missingExports)}" : "version too old");
                 Logger.Warning?.Print(LogClass.Application, $"Ryurust: {libraryName} found at {loadedFrom ?? "an unknown path"} but not usable ({reason}), using the C# implementation");
             }
+        }
+
+        private static readonly List<(string Phase, double Ms, string Detail)> _bootPhases = new();
+
+        public static void RecordBootPhase(string phase, double ms, string detail = null)
+        {
+            if (!BootProfileEnabled)
+            {
+                return;
+            }
+
+            lock (_regLock)
+            {
+                _bootPhases.Add((phase, ms, detail));
+            }
+        }
+
+        public static void RecordBootElapsed(string phase, long startTimestamp, string detail = null)
+        {
+            if (!BootProfileEnabled)
+            {
+                return;
+            }
+
+            double ms = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+            RecordBootPhase(phase, ms, detail);
+        }
+
+        public static string GetBootProfileString()
+        {
+            var sb = new StringBuilder();
+            lock (_regLock)
+            {
+                sb.AppendLine($"=== Ryurust Boot Profile ({_bootPhases.Count} phases) ===");
+                foreach (var (phase, ms, detail) in _bootPhases)
+                {
+                    string extra = string.IsNullOrEmpty(detail) ? string.Empty : $" ({detail})";
+                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "  - {0,-24} {1,9:F2} ms{2}", phase, ms, extra));
+                }
+            }
+            return sb.ToString();
         }
     }
 }

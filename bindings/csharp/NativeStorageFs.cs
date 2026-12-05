@@ -1,9 +1,8 @@
-using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
 
-namespace Ryujinx.HLE.FileSystem
+namespace Ryujinx.Common
 {
     public static unsafe class NativeStorageFs
     {
@@ -18,6 +17,7 @@ namespace Ryujinx.HLE.FileSystem
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, nuint*, int> _lz4Compress;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, nuint*, int> _zstdDecompress;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, int, nuint*, int> _zstdCompress;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, nuint*, int> _deflateDecompress;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint*, uint*, int> _pfs0Verify;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, ulong*, ulong*, int> _pfs0Find;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint, ulong*, ulong*, byte*, nuint, nuint*, int> _pfs0GetEntry;
@@ -48,6 +48,7 @@ namespace Ryujinx.HLE.FileSystem
                     _lz4Compress = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_storage_lz4_compress_block");
                     _zstdDecompress = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_storage_zstd_decompress_block");
                     _zstdCompress = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, int, nuint*, int>)GetExportPtr(handle, "ryu_storage_zstd_compress_block");
+                    _deflateDecompress = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_storage_deflate_decompress_block");
                     _pfs0Verify = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint*, uint*, int>)GetExportPtr(handle, "ryu_storage_pfs0_verify_header");
                     _pfs0Find = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, ulong*, ulong*, int>)GetExportPtr(handle, "ryu_storage_pfs0_find_file");
                     _pfs0GetEntry = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint, ulong*, ulong*, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_storage_pfs0_get_entry");
@@ -65,6 +66,7 @@ namespace Ryujinx.HLE.FileSystem
                         && _lz4Compress != null
                         && _zstdDecompress != null
                         && _zstdCompress != null
+                        && _deflateDecompress != null
                         && _pfs0Verify != null
                         && _pfs0Find != null
                         && _pfs0GetEntry != null
@@ -162,6 +164,31 @@ namespace Ryujinx.HLE.FileSystem
                     return true;
                 }
             }
+            return false;
+        }
+
+        public static bool TryDecompressDeflate(ReadOnlySpan<byte> src, Span<byte> dst, out nuint decompressedBytes)
+        {
+            decompressedBytes = 0;
+            if (!IsAvailable) return false;
+            if (src.IsEmpty) return true;
+            if (dst.IsEmpty)
+            {
+                if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordFallback(_runtimeId);
+                return false;
+            }
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            nuint outBytes = 0;
+            fixed (byte* pSrc = src)
+            fixed (byte* pDst = dst)
+            {
+                if (_deflateDecompress(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, &outBytes) == 0)
+                {
+                    decompressedBytes = outBytes;
+                    return true;
+                }
+            }
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordFallback(_runtimeId);
             return false;
         }
 

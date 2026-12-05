@@ -1,4 +1,5 @@
 use crate::aes_ctr::{decrypt_nca_ctr, decrypt_nca_ctr_inplace};
+use crate::deflate_codec::decompress_deflate_block;
 use crate::lz4_codec::{compress_lz4_block, decompress_lz4_block};
 use crate::pfs0::{find_pfs0_file, get_pfs0_entry, parse_pfs0_header};
 use crate::zstd_codec::{compress_zstd_block, decompress_zstd_block};
@@ -224,6 +225,38 @@ pub unsafe extern "C" fn ryu_storage_zstd_compress_block(
 }
 
 /// # Safety
+/// `src` must be valid for reads of `src_len` bytes and `dst` for writes of
+/// `dst_capacity` bytes, without overlapping; `out_decompressed_bytes` must be valid for
+/// writing one `usize`.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_storage_deflate_decompress_block(
+    src: *const u8,
+    src_len: usize,
+    dst: *mut u8,
+    dst_capacity: usize,
+    out_decompressed_bytes: *mut usize,
+) -> i32 {
+    if src.is_null() || dst.is_null() || out_decompressed_bytes.is_null() {
+        return RYU_STORAGE_ERR_NULL_PTR;
+    }
+    if src_len == 0 {
+        *out_decompressed_bytes = 0;
+        return RYU_STORAGE_OK;
+    }
+
+    let src_slice = slice::from_raw_parts(src, src_len);
+    let dst_slice = slice::from_raw_parts_mut(dst, dst_capacity);
+
+    match decompress_deflate_block(src_slice, dst_slice) {
+        Ok(decompressed_len) => {
+            *out_decompressed_bytes = decompressed_len;
+            RYU_STORAGE_OK
+        }
+        Err(_) => RYU_STORAGE_ERR_DECOMPRESS,
+    }
+}
+
+/// # Safety
 /// `header_ptr` must be valid for reads of `header_len` bytes; both out-pointers must
 /// be valid for writing one `u32`.
 #[no_mangle]
@@ -435,6 +468,56 @@ mod tests {
                 ryu_storage_pfs0_get_entry(s, 32, 0, &mut off, &mut size, d, cap, ptr::null_mut()),
                 E
             );
+            assert_eq!(
+                ryu_storage_deflate_decompress_block(np, 32, d, cap, &mut n),
+                E
+            );
+            assert_eq!(
+                ryu_storage_deflate_decompress_block(s, 32, nm, cap, &mut n),
+                E
+            );
+            assert_eq!(
+                ryu_storage_deflate_decompress_block(s, 32, d, cap, ptr::null_mut()),
+                E
+            );
+        }
+    }
+
+    #[test]
+    fn deflate_ffi_roundtrip_and_zero_len() {
+        let payload = b"Ryurust PTC raw deflate FFI test payload!".repeat(64);
+        let mut comp = libdeflater::Compressor::new(libdeflater::CompressionLvl::fastest());
+        let mut compressed = vec![0u8; comp.deflate_compress_bound(payload.len())];
+        let comp_len = comp.deflate_compress(&payload, &mut compressed).unwrap();
+
+        let mut dst = vec![0u8; payload.len()];
+        let mut out_len = 0usize;
+        unsafe {
+            assert_eq!(
+                ryu_storage_deflate_decompress_block(
+                    compressed.as_ptr(),
+                    comp_len,
+                    dst.as_mut_ptr(),
+                    dst.len(),
+                    &mut out_len
+                ),
+                RYU_STORAGE_OK
+            );
+            assert_eq!(out_len, payload.len());
+            assert_eq!(dst, payload);
+
+            out_len = 999;
+            assert_eq!(
+                ryu_storage_deflate_decompress_block(
+                    compressed.as_ptr(),
+                    0,
+                    dst.as_mut_ptr(),
+                    dst.len(),
+                    &mut out_len
+                ),
+                RYU_STORAGE_OK
+            );
+            assert_eq!(out_len, 0);
         }
     }
 }

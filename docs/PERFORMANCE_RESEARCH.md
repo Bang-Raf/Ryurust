@@ -27,7 +27,7 @@ Done after this research (unreleased, see KNOWN_ISSUES.md "Since v0.1.2"):
   - `ryu-texture-bcn` measured **1.3–2.8x faster** (`BC1`/`BC2`/`BC3`/`BC6Hu`/`BC7`),
     but stays unwired due to byte mismatches on `13x17` (`BC4`/`BC5`/`BC6H`) and
     signed `BC6Hs`.
-- Still to do: GameMode pinning test; see **Sections 7–9** below for the full **32-crate `.NET 10` parity/microbenchmark** and **2026-12-04 OpenGL real-game A/B + ablation audit**.
+- Still to do: see **Sections 7–10** below for the full **32-crate `.NET 10` parity/microbenchmark**, **2026-12-04 OpenGL real-game A/B + ablation audit**, and the post-`v0.2.0-rc.1` **Vulkan ANV fix, GameMode P-core vs all-core A/B (Warm + Cold), Headless PTC/ShaderCache fix, PTC flat-slab & shader-cache overlap, and `ryu-texture-astc` / LOH optimizations**.
 
 ## Summary
 
@@ -285,7 +285,7 @@ All 32 crates were wrapped under `RyurustRuntime` (`bindings/csharp/` + `ryubing
 
 ## 8. Real-game headless OpenGL A/B & ablation audit (2026-12-04)
 
-Note on backend selection: headless Vulkan on this test host (Intel Core Ultra 7 256V, Mesa 26.2.7 ANV) hits `ErrorOutOfDeviceMemory` at `TextureStorage..ctor` identically under both `RYURUST_MODE=off` and `RYURUST_MODE=all`. All real-game tests below ran with `--no-gui --use-main-config --graphics-backend OpenGl` (`SDL_GL_SetSwapInterval(0)` enabled when `RYURUST_BENCH_*` is set to avoid GNOME Wayland 1 Hz blanking throttle).
+Note on historical context: at the time of Section 8 (`v0.2.0-rc.1`), headless Vulkan on this test host (Intel Core Ultra 7 256V, Mesa 26.2.7 ANV) hit `ErrorOutOfDeviceMemory` at `TextureStorage..ctor` identically under both `RYURUST_MODE=off` and `RYURUST_MODE=all` (fixed in Section 10 below). All Section 8 tests below ran under `--no-gui --use-main-config --graphics-backend OpenGl` (`SDL_GL_SetSwapInterval(0)` enabled when `RYURUST_BENCH_*` is set to avoid GNOME Wayland 1 Hz blanking throttle).
 
 ### Per-library ablation audit (*Super Mario Party*, 20 s benchmark window)
 
@@ -326,7 +326,85 @@ Confirmation pair for `ryu_gal_queue` (2 interleaved pairs on *Super Mario Party
 
 All registered active libraries executed with **zero fallbacks** (`fallbacks=0`) across all tested titles (e.g. *Super Mario Bros Jambore* invoked `ryu_memory_pagetable` 2,570,607×, `ryu_jit_regalloc` 2,251,741×, `ryu_kernel_scheduler` 97,530×, `ryu_interval_tree` 78,495×, `ryu_gpu_gpfifo` 66,824×, `ryu_ipc_parser` 14,359×, `ryu_audio_dsp` 5,084×, `ryu_surfaceflinger_queue` 4,607×, `ryu_tegra_swizzle` 163×, and `ryu_video_vic` 3×). On *Super Mario Party*, final `RYURUST_MODE=optimal` beat `RYURUST_MODE=off` on mean boot time (**18,108 ms vs 18,715 ms**, -3.2%), mean `avgFps` (**57.93 vs 57.78**), mean `p99FrameMs` (**18.52 ms vs 26.12 ms**), and mean `1% Low FPS` (**13.09 vs 12.62**, +3.7%).
 
-## 9. Next steps (future work)
+## 9. Vulkan ANV Fix, GameMode 4 vs 8 Cores, and PTC Boot Optimizations (post-`v0.2.0-rc.1`)
 
-- Test headless or GUI Vulkan on a host without ANV OOM so `ryu_maxwell_state`, `ryu_shader_cache`, and `ryu_buffer_diff` can be profiled under GPU load alongside ASTC/BCn fallbacks.
+### 9.1 Vulkan ANV `ErrorOutOfDeviceMemory` root cause & fix (`TextureStorage.cs`)
+
+Diagnostic logging showed `TextureStorage..ctor` passing a `0x0x1` extent (`Extent3D(0, 0, 1)`) for `B10G11R11UfloatPack32` into `vkCreateImage` (violating `VUID-VkImageCreateInfo-extent-00944`), which Intel ANV Mesa 26.2.7 rejects with `VK_ERROR_OUT_OF_DEVICE_MEMORY`. Clamping `Extent3D` to `max(1, width), max(1, height), max(1u, depth)` in `src/Ryujinx.Graphics.Vulkan/TextureStorage.cs` unblocked Vulkan across all three tested titles with zero crashes (`ryu_maxwell_state` active with 0 fallbacks):
+
+- *Super Mario Party* (20 s, pre-PTC-fix): `off` `57.92 / 57.94 avgFps`, `optimal` `57.89 / 57.92 avgFps` (`17942.99–18262.07 ms` boot)
+- *Super Mario Bros Jambore* (15 s, pre-PTC-fix): `off` `47.35 / 48.23 avgFps`, `optimal` `48.18 / 47.95 avgFps` (`14969.63–15981.55 ms` boot)
+- *Zelda: Tears of the Kingdom* (15 s, pre-PTC-fix): `off` `21.75 / 22.19 avgFps`, `optimal` `22.25 / 21.64 avgFps` (`21765.24–22178.50 ms` boot)
+
+### 9.2 Headless `--use-main-config` initialization order fix (`HeadlessRyujinx.cs`)
+
+`HeadlessRyujinx.cs` previously invoked `option.InheritMainConfig(...)` *before* `AppDataManager.Initialize` and `ReloadConfig()`, reading default `false` values for `EnablePtc` and `EnableShaderCache` even when enabled in `Config.json`. Calling `AppDataManager.Initialize(option.BaseDataDir)` and `ReloadConfig()` first restored both caches (`229 MB` TOTK PTC + `1,259` cached shaders), cutting TOTK Warm Boot from `~21.8 s` to `~11.0–11.5 s` while raising TOTK Warm `avgFps` from `~21.95` to `~25–30 FPS`.
+
+### 9.3 GameMode core pinning: 4 P-cores (`gamemoderun`) vs 8 logical cores (Vulkan, `RYURUST_MODE=optimal`)
+
+Tested 2× interleaved under both Warm Boot (`~/.config/Ryujinx/`, 10 s) and isolated Cold Boot (`--root-data-dir /tmp/ryurust-cold-bench-*`, 10 s):
+
+| Mode & Game | Metric | `direct` (8 logical cores) | `gamemoderun` (4 P-cores) | Verdict |
+| :--- | :--- | ---: | ---: | :--- |
+| **Warm TOTK** | `avgFps` | 21.89 / 20.23 (`21.06`) | **27.35 / 23.96 (`25.66`, +21.8%)** | **Keep `gamemoderun`** |
+| **Warm TOTK** | `p99` / `1% Low` | 130.91 / 160.45 ms \| 1.07 / 0.88 | **41.71 / 91.27 ms \| 3.22 / 1.31** | **Keep `gamemoderun`** |
+| **Warm SMBJ** | `avgFps` / `1% Low` (warm pass 2) | 58.15 \| 14.26 (`7975.71 ms`) | **58.60 / 58.64 \| 16.81 / 16.72 (`7831–7835 ms`)** | **Keep `gamemoderun`** |
+| **Warm SMP** | `avgFps` / `1% Low` (warm) | 59.83 \| 40.53 (`8379.84 ms`) | **59.87 / 59.88 \| 42.50 / 41.85** | **Keep `gamemoderun`** |
+| **Cold TOTK** | Boot / `1% Low` | 14846.50 / 14995.57 ms \| 5.29 / 4.74 | **14244.50 / 14505.62 ms \| 6.11 / 6.41** | **Keep `gamemoderun`** |
+| **Cold SMP** | Boot / `avgFps` / `1% Low` | 12348.40 / 13777.84 ms \| 57.35 / 57.93 \| 11.83 / 13.00 | **12333.21 / 12369.28 ms \| 58.03 / 58.22 \| 14.26 / 15.04** | **Keep `gamemoderun`** |
+| **Cold SMBJ** | Boot / `1% Low` | 10150.57 / 10276.33 ms \| 2.79 / 2.75 | **10152.35 / 10151.36 ms \| 2.98 / 2.98** | **Keep `gamemoderun`** |
+
+`Ryujinx.sh` keeps `gamemoderun` enabled because single-thread P-core speed dominates both frame pacing and cold JIT/shader startup on hybrid 4P+4E CPUs.
+
+### 9.4 PTC load & JIT mapping optimizations (`ryu-storage-fs` `libdeflater` + `JitCache.MapBulk` + span PTC decode)
+
+Sub-phase profiling (`RYURUST_BOOT_PROFILE=1`) on TOTK Warm Boot (`228.39 MiB` `.cache` → `636.01 MiB` uncompressed, `121,344–121,347` entries, `~112,961` loaded functions) isolated two primary Warm Boot bottlenecks:
+
+1. **PTC disk decompression (`Ptc.Load`)**: `FileStream` 4 KiB buffering + .NET `DeflateStream.CopyTo` spent `1,209.24 ms` (`1,618.08 ms` total `ptc_disk_load`). Adding `libdeflater` (`ryu_storage_deflate_decompress_block` in `ryu-storage-fs`, moved to `Ryujinx.Common/NativeStorageFs.cs`) + 1 MiB sequential `FileStream` reduced `ptc_deflate` to `832.45–874.07 ms` (`-28%`) and `ptc_codes_readfrom(ReadOnlySpan<byte>)` eliminated 242k virtual `Stream.Read` calls.
+2. **Bulk JIT mapping & zero-alloc relocation/unwind decoding (`JitCache.MapBulk`, `TranslatedFunction`, `TranslatorCache.TryAddBulk`, `Ptc.LoadTranslations`)**: `JitCache.Map` performed 225k+ per-function `MapAsRwx`/`MapAsRx` `mprotect` syscalls alongside 113k unused `Marshal.GetDelegateForFunctionPointer` allocations and `BinaryReader`/`RelocEntry[]` heap churn (`939.49 ms` total). Batching page protection to once per `ReservedRegion` (`MapBulk`), materializing `GuestFunction` delegates lazily, reading relocations/unwind info from `MemoryStream` spans, and bulk-inserting into `TranslatorCache` cut `ptc_load_translations` by **40%** (`939.49 ms → 557.38 ms`):
+
+| Test (`gamemoderun`, Vulkan, 10 s, final cleaned build) | Mode | `ptc_disk_load` | `ptc_load_translations` | `total_to_first_frame` | `avgFps` | `p99FrameMs` | `1% Low` |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Warm TOTK** *(pre-3b baseline)* | `optimal` | 1618.08 ms | 939.49 ms | 11029.67–11829.67 ms | 25.33 | 50.52 ms | 2.15 |
+| **Warm TOTK** *(final cleaned)* | `off` | 1602.84 ms | 566.31 ms | 11338.11 ms | 21.35 | 233.50 ms | 1.16 |
+| **Warm TOTK** *(final cleaned)* | **`optimal`** | **1307.88 ms** | **557.38 ms** | **10782.76 ms** | **23.03** | **41.21 ms** | **1.23** |
+| **Warm SMP** *(final cleaned)* | `off` | 238.68 ms | 109.35 ms | 8480.31 ms | 59.62 | 17.92 ms | 31.96 |
+| **Warm SMP** *(final cleaned)* | **`optimal`** | **168.29 ms** | **96.53 ms** | **8111.01 ms** | **59.74** | **16.98 ms** | **36.80** |
+| **Warm SMBJ** *(final cleaned)* | `off` | 315.04 ms | 127.97 ms | 7904.34 ms | 57.83 | 21.95 ms | 12.71 |
+| **Warm SMBJ** *(final cleaned)* | **`optimal`** | **237.53 ms** | **127.78 ms** | **7717.72 ms** | **58.18** | **19.53 ms** | **14.32** |
+| **Cold TOTK** *(final cleaned)* | `off` \| **`optimal`** | 0.01 ms | 0.21 \| 0.20 ms | 16488.43 \| 16707.42 ms | 25.22 \| **25.82** | 100.26 \| 100.33 ms | 7.21 \| 5.98 |
+
+### 9.5 Phase 4: PTC flat-slab & shader-cache overlap, ASTC decode & LOH allocation optimizations
+
+A follow-up spike and boot-phase audit under Vulkan + `gamemoderun` identified two remaining bottlenecks on TOTK (which maintains `121,350` PTC entries, `112,964` loaded functions, `1,259` cached shader programs, and large multi-layer ASTC textures):
+
+1. **Warm Boot overlap & zero-managed-array PTC storage (`Ptc.cs`, `JitCache.cs`, `Translator.cs`, `ArmProcessContext.cs`, `DiskCache*.cs`)**:
+   - Replaced `PtcCodeStore`'s 121k managed `byte[]` allocations (`List<byte[]> _codesList`) with a single unmanaged `Marshal.AllocHGlobal` slab (`WireLength`, `WriteTo`, `GetLoadedCodePtr`), added unmanaged pooled `BulkCopyJob` parallel copy workers (`>= 4096` entries, zero `CS8500`) in `JitCache.MapBulk`, and started `ICpuContext.PrepareTranslations()` ahead of `Gpu.InitializeShaderCache` (`WaitUntilGpuReady`) so `ptc_load_translations` (`412.16–430.39 ms` on TOTK) overlaps with shader cache initialization (`960.45–999.38 ms`) rather than blocking sequentially afterwards.
+   - Reduced `DiskCacheCommon` buffer allocation overhead via `64 KiB` `FileOptions.SequentialScan` streams, `GC.AllocateUninitializedArray<byte>` in `DiskCacheHostStorage`/`DiskCacheGuestStorage`, zero-stream span `ShaderBinarySerializer.Unpack`, and throttled `HeadlessRyujinx` progress logging (`current % 100 == 0`).
+2. **ASTC multi-layer decode & LOH allocation stalls (`ryu-texture-astc`, `MemoryOwner.cs`, `AstcDecoder.cs`)**:
+   - Spike tracing isolated TOTK's primary `1% Low` / `ServiceNv Wait` stall to a `1024x1024x1 blk=8x8 lvl=11 lay=121` (`40.3 MiB` input → `676.8 MiB` RGBA8 output) ASTC decode (`1,084.14–1,088.37 ms`).
+   - Replaced the `O(levels × layers)` (`1,331`-entry) linear scan per block in `decode_astc_to_rgba8_parallel` with `64`-block chunking and a once-per-chunk binary search (`partition_point`), replaced per-byte bit reversal with `u128::reverse_bits()`, hoisted endpoint expansion (`replicate_8_16`) and `number_partitions == 1` fast paths out of the texel loop, and replaced inner-loop `f64` conversion with bit-exact `((255 * final_component + 32768) >> 16)` integer scaling (exhaustively verified over all `0..=65535`).
+   - Switched `MemoryPool<T>.Get` in `MemoryOwner.cs` to `GC.AllocateUninitializedArray<T>` for unmanaged value types (preserving `RentCleared` zeroing) and deferred `new AstcDecoder(...)` until `NativeTextureAstc.DecodeToRgba8` returns non-zero.
+   - Measured `AstcDecode(1024x1024x1 lvl=11 lay=121)` dropped from **`1,088.37 ms` → `829.66 ms` (`-23.8%`, `-258.71 ms`)** while eliminating Gen2 GC on the decode frame.
+
+Final cleaned confirmation suite (`phase4-final`, `gamemoderun`, Vulkan, `--no-gui`, `--use-main-config`):
+
+| Benchmark Suite | Title | Mode | `ptc_disk_load` | `ptc_load_translations` | `timeToFirstFrameMs` | `avgFps` | `p99FrameMs` | `1% Low` |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Warm 25 s Switch VSync** | **TOTK** | `off` | 1467.40 ms | 412.16 ms | 9996.79 ms | 21.84 | 316.121 ms | 1.13 |
+| **Warm 25 s Switch VSync** | **TOTK** | **`optimal`** | **1159.06 ms** | 422.00 ms | **9865.49 ms** | **27.69** | **36.482 ms** | **3.17** |
+| **Warm 25 s Switch VSync** | **SMP** | `off` | 213.85 ms | 94.68 ms | 8301.96 ms | 59.88 | 16.804 ms | 46.57 |
+| **Warm 25 s Switch VSync** | **SMP** | **`optimal`** | **154.79 ms** | 99.40 ms | **7834.16 ms** | **59.91** | 17.098 ms | **46.59** |
+| **Warm 25 s Switch VSync** | **SMBJ** | `off` | 290.34 ms | 121.72 ms | 7655.99 ms | 58.88 | 20.671 ms | 20.72 |
+| **Warm 25 s Switch VSync** | **SMBJ** | **`optimal`** | **210.57 ms** | **117.06 ms** | **7429.10 ms** | **59.13** | 22.066 ms | **23.41** |
+| **Warm 15 s Unbounded** | **TOTK** | `off` | 1526.47 ms | 420.46 ms | 10252.57 ms | 140.94 | 33.110 ms | 4.23 |
+| **Warm 15 s Unbounded** | **TOTK** | **`optimal`** | **1197.92 ms** | 430.39 ms | **9875.28 ms** | **145.22** | **30.855 ms** | **4.36** |
+| **Warm 15 s Unbounded** | **SMP** | `off` | 216.17 ms | 94.37 ms | 8162.63 ms | 659.53 | 5.192 ms | 116.18 |
+| **Warm 15 s Unbounded** | **SMP** | **`optimal`** | **150.75 ms** | **93.68 ms** | **7799.39 ms** | **721.07** | **4.884 ms** | 92.67 |
+| **Warm 15 s Unbounded** | **SMBJ** | `off` | 295.38 ms | 127.51 ms | 7793.53 ms | 201.31 | 19.065 ms | 17.37 |
+| **Warm 15 s Unbounded** | **SMBJ** | **`optimal`** | **219.74 ms** | **119.84 ms** | **7403.58 ms** | **214.89** | **17.971 ms** | **29.05** |
+| **Cold 10 s Switch VSync** | **TOTK** | `off` \| **`optimal`** | 0.01 \| 0.01 ms | 0.23 \| 0.26 ms | 16534.26 \| 17007.32 ms | 18.37 \| **19.02** | 100.746 \| 101.466 ms | 0.65 \| **0.82** |
+
+## 10. Next steps (future work)
+
 - Complete SPIR-V emission in `ryu-shader-transpiler` before wiring it into `Ryujinx.Graphics.Shader`.

@@ -1,7 +1,7 @@
 use crate::bitstream::BitStream128;
 use crate::integer_encoded::{
     bit_transfer_signed, create_encoding, decode_integer_sequence, replicate, replicate_1_7,
-    replicate_8_16, reverse_byte, EIntegerEncoding, IntegerEncoded,
+    replicate_8_16, EIntegerEncoding, IntegerEncoded,
 };
 use std::cmp::{max, min};
 
@@ -1009,14 +1009,10 @@ fn decompress_block_inner(
         }
     }
 
-    // Read texel weight data in reverse
-    let mut texel_weight_data = *input_block;
-    for i in 0..8 {
-        let a = reverse_byte(texel_weight_data[i]);
-        let b = reverse_byte(texel_weight_data[15 - i]);
-        texel_weight_data[i] = b;
-        texel_weight_data[15 - i] = a;
-    }
+    // Read texel weight data in reverse (both byte order and bit order per byte)
+    let mut texel_weight_data = u128::from_le_bytes(*input_block)
+        .reverse_bits()
+        .to_le_bytes();
 
     // `number_weight_bits < 128` was checked above, so `clear_byte_start <= 16`.
     let clear_byte_start = (number_weight_bits >> 3) + 1;
@@ -1043,49 +1039,61 @@ fn decompress_block_inner(
         block_height,
     );
 
+    let mut endpoints_16 = [[[0i32; 4]; 2]; 4];
+    for (p, ep_pair) in endpoints_16.iter_mut().enumerate().take(number_partitions) {
+        for (ep_idx, dst) in ep_pair.iter_mut().enumerate() {
+            let px = endpoints[p][ep_idx];
+            *dst = [
+                replicate_8_16(px.r as usize) as i32,
+                replicate_8_16(px.g as usize) as i32,
+                replicate_8_16(px.b as usize) as i32,
+                replicate_8_16(px.a as usize) as i32,
+            ];
+        }
+    }
+
+    // The C# test is `((planeIndices + 1) & 3) == component` with components
+    // indexed A, R, G, B; in R, G, B, A order that is `component == plane_indices`.
+    let plane_for_comp = [
+        usize::from(texel_params.dual_plane && plane_indices == 0),
+        usize::from(texel_params.dual_plane && plane_indices == 1),
+        usize::from(texel_params.dual_plane && plane_indices == 2),
+        usize::from(texel_params.dual_plane && plane_indices == 3),
+    ];
+
     let is_small_block = (block_height * block_width) < 32;
 
     // Interpolate texels and write RGBA8 output
     for j in 0..block_height {
+        let row_base = j * block_width;
         for i in 0..block_width {
-            let partition = select_partition(
-                partition_index,
-                i as i32,
-                j as i32,
-                0,
-                number_partitions,
-                is_small_block,
-            );
-            let mut pixel = AstcPixel::default();
+            let partition = if number_partitions == 1 {
+                0
+            } else {
+                select_partition(
+                    partition_index,
+                    i as i32,
+                    j as i32,
+                    0,
+                    number_partitions,
+                    is_small_block,
+                )
+            };
+
+            let texel_idx = row_base + i;
+            let ep = &endpoints_16[partition];
+            let mut packed = 0u32;
 
             for component in 0..4 {
-                let comp0 = replicate_8_16(endpoints[partition][0].get_component(component) as usize)
-                    as i32;
-                let comp1 = replicate_8_16(endpoints[partition][1].get_component(component) as usize)
-                    as i32;
-
-                // The C# test is `((planeIndices + 1) & 3) == component` with components
-                // indexed A, R, G, B; in this loop's R, G, B, A order that is simply
-                // `component == plane_indices` (0 = R, 1 = G, 2 = B, 3 = A).
-                let plane = if texel_params.dual_plane && plane_indices == component {
-                    1
-                } else {
-                    0
-                };
-
-                let weight = weights[plane][j * block_width + i];
+                let comp0 = ep[0][component];
+                let comp1 = ep[1][component];
+                let weight = weights[plane_for_comp[component]][texel_idx];
                 let final_component = (comp0 * (64 - weight) + comp1 * weight + 32) / 64;
-
-                if final_component == 65535 {
-                    pixel.set_component(component, 255);
-                } else {
-                    let final_component_float = final_component as f64;
-                    let val = (255.0 * (final_component_float / 65536.0) + 0.5) as i16;
-                    pixel.set_component(component, val);
-                }
+                let val = (((255 * final_component + 32768) >> 16) as u32) & 0xFF;
+                packed |= val << (component * 8);
             }
 
-            output_buffer[j * block_width + i] = pixel.pack();
+            output_buffer[texel_idx] = packed;
         }
     }
 
@@ -1332,49 +1340,161 @@ pub fn decode_astc_to_rgba8_parallel(
         return false;
     }
 
+    if total_blocks <= 64 {
+        return decode_astc_to_rgba8(
+            data,
+            output,
+            block_width,
+            block_height,
+            width,
+            height,
+            depth,
+            levels,
+            layers,
+        );
+    }
+
+    const CHUNK_BLOCKS: usize = 64;
     let output_ptr = output.as_mut_ptr() as usize;
-    // Each block reports its own validity and rayon combines them; a shared flag
-    // written per invalid block made every thread contend on one cache line.
-    (0..total_blocks)
+    let num_chunks = total_blocks.div_ceil(CHUNK_BLOCKS);
+
+    // Parallelize in chunks so each worker locates the starting mip/layer via binary
+    // search once per chunk instead of scanning `astc_levels` per block.
+    (0..num_chunks)
         .into_par_iter()
-        .map(|block_idx| {
-            let mut level_idx = 0;
-            for (i, lvl) in astc_levels.iter().enumerate() {
-                if block_idx < lvl.start_block + lvl.total_block_count() {
-                    level_idx = i;
-                    break;
-                }
-            }
-            let level = &astc_levels[level_idx];
-            let block_bytes: &[u8; 16] = data[block_idx * 16..(block_idx + 1) * 16]
-                .try_into()
-                .unwrap();
-
+        .map(|chunk_idx| {
+            let chunk_start = chunk_idx * CHUNK_BLOCKS;
+            let chunk_end = min(chunk_start + CHUNK_BLOCKS, total_blocks);
+            let mut level_idx = astc_levels
+                .partition_point(|lvl| lvl.start_block + lvl.total_block_count() <= chunk_start);
             let mut decompressed_data = [0u32; 144];
-            // Illegal blocks come back filled with the ASTC error colour.
-            let valid = decompress_block(
-                block_bytes,
-                &mut decompressed_data,
-                block_width,
-                block_height,
-            );
+            let mut chunk_valid = true;
 
-            let local_block_idx = block_idx - level.start_block;
-            unsafe {
-                let out_slice = std::slice::from_raw_parts_mut(
-                    (output_ptr + level.output_byte_offset) as *mut u8,
-                    level.pixel_count() * 4,
-                );
-                write_decompressed_block(
-                    &decompressed_data,
-                    out_slice,
-                    local_block_idx,
-                    level,
+            for block_idx in chunk_start..chunk_end {
+                while level_idx + 1 < astc_levels.len()
+                    && block_idx
+                        >= astc_levels[level_idx].start_block
+                            + astc_levels[level_idx].total_block_count()
+                {
+                    level_idx += 1;
+                }
+
+                let level = &astc_levels[level_idx];
+                let block_bytes: &[u8; 16] = data[block_idx * 16..(block_idx + 1) * 16]
+                    .try_into()
+                    .unwrap();
+
+                // Illegal blocks come back filled with the ASTC error colour.
+                chunk_valid &= decompress_block(
+                    block_bytes,
+                    &mut decompressed_data,
                     block_width,
                     block_height,
                 );
+
+                let local_block_idx = block_idx - level.start_block;
+                unsafe {
+                    let out_slice = std::slice::from_raw_parts_mut(
+                        (output_ptr + level.output_byte_offset) as *mut u8,
+                        level.pixel_count() * 4,
+                    );
+                    write_decompressed_block(
+                        &decompressed_data,
+                        out_slice,
+                        local_block_idx,
+                        level,
+                        block_width,
+                        block_height,
+                    );
+                }
             }
-            valid
+
+            chunk_valid
         })
         .reduce(|| true, |a, b| a & b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::integer_encoded::reverse_byte;
+
+    #[test]
+    fn integer_endpoint_scaling_matches_f64_exhaustively() {
+        for x in 0i32..=65535 {
+            let expected = if x == 65535 {
+                255
+            } else {
+                (255.0 * (x as f64 / 65536.0) + 0.5) as i16
+            };
+            let actual = ((255 * x + 32768) >> 16) as i16;
+            assert_eq!(actual, expected, "mismatch at final_component={x}");
+        }
+    }
+
+    #[test]
+    fn u128_bit_reversal_matches_byte_swap_loop() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..256 {
+            let mut input = [0u8; 16];
+            for b in &mut input {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                *b = (seed >> 56) as u8;
+            }
+            let mut expected = input;
+            for i in 0..8 {
+                let a = reverse_byte(expected[i]);
+                let b = reverse_byte(expected[15 - i]);
+                expected[i] = b;
+                expected[15 - i] = a;
+            }
+            let actual = u128::from_le_bytes(input).reverse_bits().to_le_bytes();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn parallel_multilevel_multilayer_matches_sequential() {
+        let (width, height, depth) = (64, 64, 1);
+        let (levels, layers) = (5, 16);
+        let (bw, bh) = (8, 8);
+        let (_, total_blocks) = calculate_levels(width, height, depth, levels, layers, bw, bh);
+        assert!(total_blocks > 64);
+
+        let mut data = vec![0u8; total_blocks * 16];
+        for (i, byte) in data.iter_mut().enumerate() {
+            // Mix void-extent LDR, arbitrary blocks, and invalid blocks.
+            *byte = ((i * 73) ^ (i >> 3)) as u8;
+        }
+        let out_size = query_decompressed_size(width, height, depth, levels, layers);
+        let mut seq_out = vec![0u8; out_size];
+        let mut par_out = vec![0u8; out_size];
+
+        let seq_ok = decode_astc_to_rgba8(
+            &data,
+            &mut seq_out,
+            bw,
+            bh,
+            width,
+            height,
+            depth,
+            levels,
+            layers,
+        );
+        let par_ok = decode_astc_to_rgba8_parallel(
+            &data,
+            &mut par_out,
+            bw,
+            bh,
+            width,
+            height,
+            depth,
+            levels,
+            layers,
+        );
+
+        assert_eq!(par_ok, seq_ok);
+        assert_eq!(par_out, seq_out);
+    }
 }
