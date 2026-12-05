@@ -1,6 +1,6 @@
 [package]
 name = "ryu-buffer-diff"
-version = "0.2.0-rc.3"
+version = "0.2.0"
 edition = "2021"
 license.workspace = true
 repository.workspace = true

@@ -7,6 +7,16 @@ fixed before the first public release (so reviewers know what changed and
 why). Anything still open is a good first issue; reference the crate name in
 the PR title.
 
+## Fixed in v0.2.0 (since v0.2.0-rc.3)
+
+- **Vulkan `textureGather` black 64×64 shadow-tile squares on Intel & AMD Linux (`VulkanRenderer.cs`, `DiskCacheHostStorage.cs`)**: Enabled `gatherBiasPrecision` (`GetGatherBiasPrecision`) using `Capabilities.SubTexelPrecisionBits` for `Vendor.Intel` and `Vendor.Amd` on Linux as well as Windows (fixes border texel gather rounding mismatches against NVIDIA Maxwell in *Tears of the Kingdom* cascade shadow masks on Mesa ANV/RADV), and bumped `DiskCacheHostStorage.CodeGenVersion` (`7354 -> 7355`) so existing `vulkan_intel.data` SPIR-V caches re-translate automatically from preserved `guest.data`.
+- **Intel Arc / Lunar Lake / Battlemage push-descriptor corruption & Linux case sensitivity (`VulkanRenderer.cs`, `ShaderCollection.cs`)**: Expanded `IsIntelArcRenderer` (`(LNL)`, `(BMG)`, `(MTL)`, `(ARL)`, `(PTL)`, `(DG2)`, `(ATS`, `Arc` case-insensitively) and disabled broken push descriptors on Intel Linux (`HasPushDescriptorsBug`).
+- **ASTC -> BC7 ISA detection hoist (`ryu-texture-bcn`, `ryu-texture-astc`) & unified-memory texture recompression note**: Introduced opaque `Bc7Isa::detect()` token hoisted once per `transcode_astc_to_bc7` call (removing per-tile AVX2 checks). Verified in *Tears of the Kingdom* v1.4.3 that on non-ASTC unified-memory iGPUs (`SupportsAstcCompression = false`, e.g. Intel Lunar Lake `11.4 GiB` GPU memory with Ryujinx's `2 GiB` `AutoDeleteCache`), keeping `enable_texture_recompression: false` avoids synchronous `GPU.MainThread` CPU BC7 encode frame-time spikes (`ServiceNv Wait`) while native `ryu-texture-astc` decodes ASTC->RGBA8.
+- **SDL3 audio desync / crackle (`SDL3HardwareDeviceSession.cs`)**: Preserved partial DMA packet remainders via `Slice(bufferedOffset, readBytes)` and capped buffered audio drift post-stall (`MaxBufferedFrames = 1920`, `TargetBufferedFrames = 960` / `20 ms`).
+- **Controller input settings persistence (`InputViewModel.cs`)**: Switched config persistence to `InputViewModel.Save()` (`try/finally` with synchronous `Config.json` fallback in headless/custom config paths).
+- **Hybrid CPU scheduling (`Ryujinx.sh`, `RyurustRuntime.cs`)**: Opt-in `gamemoderun` (`RYURUST_GAMEMODE=1` off by default so Fedora GameMode doesn't pin hybrid P+E CPUs to 4 cores) and clamped `RAYON_NUM_THREADS` (`DefaultRayonThreads`: `4` on 8-core hosts) to prevent thread oversubscription.
+- **Validation session (`v0.2.0` pre-release TOTK v1.4.3 on Fedora 44, Intel Ultra 7 256V / Mesa 26.2.7 ANV)**: 0 gameplay errors during active play (only normal `SurfaceFlinger DequeueBuffer` exit lines at teardown), regression-tested in `GameplayBugfixBenches` + isolated 45-frame headless Vulkan smoke tests.
+
 ## Open
 
 ### Incomplete crates

@@ -84,10 +84,10 @@ caveats are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 | `shader_cache/crc32` | 64 KiB | 29.5 µs | 2.07 GiB/s |
 | `storage_fs/aes_ctr_decrypt` | 1 MiB | 422 µs | 2.32 GiB/s |
 
-These numbers measure the Rust code by itself. **There is no measured
-comparison with the C# implementation yet**, so they say nothing about
-speedup. Contributions that add a same-input C# vs Rust comparison are very
-welcome.
+These Criterion numbers measure the Rust crates in isolation; the `.NET 10`
+C# vs Rust same-input parity/speedup comparisons and counterbalanced ABBA
+emulator benchmarks live in the [Crates](#crates) table above and
+[`docs/PERFORMANCE_RESEARCH.md`](docs/PERFORMANCE_RESEARCH.md).
 
 ## Download
 
@@ -110,8 +110,8 @@ It's an OCI artifact holding the release `.tar.xz` and its `.sha256`, not a
 runnable container image. Pull it with [ORAS](https://oras.land):
 
 ```bash
-oras pull ghcr.io/bang-raf/ryurust:0.1.2
-sha256sum -c ryurust-0.1.2-ryubing-1.3.352-linux_x64.tar.xz.sha256
+oras pull ghcr.io/bang-raf/ryurust:0.2.0
+sha256sum -c ryurust-0.2.0-ryubing-1.3.352-linux_x64.tar.xz.sha256
 ```
 
 ## Installation
@@ -251,8 +251,9 @@ Contributions are welcome. In short:
    `docs/…`, `test/…` or `ci/…`.
 3. Commit using [Conventional Commits](https://www.conventionalcommits.org/),
    scoped by crate: `fix(texture-astc): bound color value count`.
-4. Before pushing, run `cargo fmt`, `cargo clippy -- -D warnings`,
-   `cargo test` and `cargo bench -- --test`.
+4. Before pushing, run `scripts/verify-quality-gate.sh` (or at minimum
+   `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` and
+   `cargo bench -- --test`).
 5. Open a PR against `main` and fill in the template. Performance PRs must
    include before/after Criterion output.
 6. One maintainer approval and green CI are required; PRs are squash-merged.
