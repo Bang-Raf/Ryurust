@@ -1,0 +1,4 @@
+[env]
+# libdeflate-sys 1.27+ uses C11 <stdatomic.h> for thread-safe CPU feature dispatch,
+# which MSVC only enables when both /std:c11 and /experimental:c11atomics are passed.
+CFLAGS_x86_64_pc_windows_msvc = "/std:c11 /experimental:c11atomics"
