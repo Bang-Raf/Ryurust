@@ -405,7 +405,7 @@ Final cleaned confirmation suite (`phase4-final`, `gamemoderun`, Vulkan, `--no-g
 | **Warm 15 s Unbounded** | **SMBJ** | **`optimal`** | **219.74 ms** | **119.84 ms** | **7403.58 ms** | **214.89** | **17.971 ms** | **29.05** |
 | **Cold 10 s Switch VSync** | **TOTK** | `off` \| **`optimal`** | 0.01 \| 0.01 ms | 0.23 \| 0.26 ms | 16534.26 \| 17007.32 ms | 18.37 \| **19.02** | 100.746 \| 101.466 ms | 0.65 \| **0.82** |
 
-### 9.6 Phase 5 (`v0.2.0-rc.3`): Counterbalanced ABBA Rewrites (`ryu-memory-pagetable`, `ryu-texture-bcn`, `ryu-texture-astc`)
+### 9.6 Phase 5 (`v0.2.0-rc.3` Wave 1): Counterbalanced ABBA Rewrites (`ryu-memory-pagetable`, `ryu-texture-bcn`, `ryu-texture-astc`)
 
 Four candidate Rust/FFI optimizations were evaluated strictly with two-level ABBA gates (L1 `.NET 10` parity + `C#1 -> Rs1 -> Rs2 -> C#2` non-overlapping speedup >= `1.20x`, followed by L2 Vulkan counterbalanced `A1 -> B1 -> B2 -> A2` with `gamemoderun` and `/usr/bin/time` RSS/CPU tracking):
 
@@ -424,18 +424,18 @@ Four candidate Rust/FFI optimizations were evaluated strictly with two-level ABB
    - **L1 (`RyurustBench`)**: `EncodeBC7 512x512` `3.47 ms -> 2.04 ms` (**1.70x**, PSNR `21.00 dB == 21.00 dB`, `a255=True`, non-overlap); `EncodeBC7 Array 256x256x8 mip=5` `10.78 ms -> 5.32 ms` (**2.03x**, PSNR `18.99 dB == 18.99 dB`, `a255=True`, non-overlap); `Fused ASTC 8x8->BC7 256x256x8 mip=4` (mixed void-extent + high-variance ASTC blocks) `9.84 ms -> 3.92 ms` (**2.51x**, PSNR `27.20 dB == 27.20 dB`, `nonOverlap=True`).
    - **L2 incremental (TOTK 20 s Switch `--enable-texture-recompression`, `Stage 3 -> Stage 4`)**: `MAX_RSS_KB` **`6,319,068 -> 5,636,052 KB` (`-10.81%`, `-683 MiB`, non-overlap)**, `avgFps` **`20.75 -> 23.95` (`+15.45%`, non-overlap)**, `1% Low` **`0.87 -> 1.23` (`+41.95%`, non-overlap)**, `p99FrameMs` **`207.12 -> 50.92 ms` (`-75.41%`, non-overlap)**, `USER_S -6.27%`, `SYS_S -17.91%`, `fallbacks=0`.
 
-Cumulative counterbalanced ABBA (`v0.2.0-rc.2` baseline -> `v0.2.0-rc.3`, Vulkan + `gamemoderun`):
+Cumulative counterbalanced ABBA (`v0.2.0-rc.2` baseline -> `Wave 1`, Vulkan + `gamemoderun`):
 
-| Benchmark | Title | Baseline mean (`rc.2`) | Candidate mean (`rc.3`) | Delta | ABBA Verdict |
+| Benchmark | Title | Baseline mean (`rc.2`) | Candidate mean (`Wave 1`) | Delta | ABBA Verdict |
 | :--- | :--- | ---: | ---: | ---: | :--- |
 | **20 s Switch `--recomp`** | **TOTK** | `6,285,024 KB` \| `22.75 FPS` \| `p99 90.65 ms` | **`5,628,058 KB` \| `25.14 FPS` \| `p99 40.22 ms`** | **`-10.45% RSS` \| `+10.55% FPS` \| `-55.63% p99`** | **PASS (non-overlap, `fb=0`)** |
 | **15 s Switch (native ASTC)** | **TOTK** | `p95 43.12 ms` \| `22.05 FPS` | **`p95 34.64 ms` \| `24.01 FPS`** | **`-19.67% p95` \| `+8.86% FPS`** | **PASS (`p95` non-overlap, `fb=0`)** |
 | **15 s Switch** | **SMP** | `59.78 FPS` \| `1% 38.91` \| `15.57u` | **`59.83 FPS` \| `1% 41.37` \| `14.88u`** | **`+0.08% FPS` \| `+6.31% 1%` \| `-4.49% CPU`** | **PASS (non-overlap, `fb=0`)** |
 | **15 s Unbounded** | **SMBJ** | `190.00 FPS` \| `p99 22.97 ms` | **`207.23 FPS` \| `p99 21.44 ms`** | **`+9.07% FPS` \| `-6.65% p99`** | **PASS (non-overlap, `fb=0`)** |
 
-### 9.7 Phase 6 (`v0.2.0-rc.4`): Wave 2 Counterbalanced ABBA Rewrites (`ryu-tegra-swizzle`, `ryu-texture-bcn`, `ryu-storage-fs`, `ryu-audio-mixer`)
+### 9.7 Phase 6 (`v0.2.0-rc.3` Wave 2): Counterbalanced ABBA Rewrites (`ryu-tegra-swizzle`, `ryu-texture-bcn`, `ryu-storage-fs`, `ryu-audio-mixer`)
 
-Wave 2 evaluated four additional Rust/FFI subsystems against the exact two-level ABBA protocol (`v0.2.0-rc.3` baseline):
+Wave 2 evaluated four additional Rust/FFI subsystems against the exact two-level ABBA protocol (`Wave 1` baseline):
 
 1. **Stage 6 (`ryu-tegra-swizzle` multi-mip / multi-layer / `gobX` parallel surface deswizzle & swizzle — ACCEPTED)**:
    - Added `surface.rs` (`ryu_swizzle_surface_bl_to_linear`, `ryu_swizzle_surface_linear_to_bl` iterating all mip levels, slices/layers, `gobBlocksInX > 1`, and dispatching larger payloads via Rayon) and wired both `LayoutConverter.ConvertBlockLinearToLinear` and `ConvertLinearToBlockLinear` multi-level overloads in C#.
@@ -452,9 +452,9 @@ Wave 2 evaluated four additional Rust/FFI subsystems against the exact two-level
 4. **Stage 9 (`ryu-audio-mixer` `MixRamp` & `MixRampGrouped` — REJECTED & KEPT DISABLED)**:
    - Re-benchmarking `ryu-audio-mixer` with Tiered-PGO JIT warmup and counterbalanced ABBA (`C#1 -> Rs1 -> Rs2 -> C#2`) proved the prior single-pass `2.18x` reading was a Tier-0 JIT cold-start artifact: steady-state `.NET 10` Tier-1 JIT measured **`133.2 ns` vs `571.2 ns` (`0.23x`)** on `MixRamp 240 samples` and **`1.91 us` vs `8.27 us` (`0.23x`)** on `MixRampGrouped 16ch x 240` (`nonOverlap=False`). Kept `DefaultOptimal = false` and `ACTIVE_LIBS` at `23` active libraries.
 
-Cumulative counterbalanced ABBA (`v0.2.0-rc.3` baseline -> `v0.2.0-rc.4`, Vulkan + `gamemoderun`):
+Cumulative counterbalanced ABBA (`Wave 1` baseline -> `v0.2.0-rc.3`, Vulkan + `gamemoderun`):
 
-| Benchmark | Title | Baseline mean (`rc.3`) | Candidate mean (`rc.4`) | Delta | ABBA Verdict |
+| Benchmark | Title | Baseline mean (`Wave 1`) | Candidate mean (`v0.2.0-rc.3`) | Delta | ABBA Verdict |
 | :--- | :--- | ---: | ---: | ---: | :--- |
 | **20 s Switch `--recomp`** | **TOTK** | `24.51 FPS` \| `ttff 9,891.35 ms` \| `5,675,328 KB` | `24.62 FPS` \| `ttff 9,847.51 ms` \| `5,657,724 KB` | `+0.49% FPS` \| `-0.44% ttff` \| `-0.31% RSS` | **PASS (`fb=0`, 0 core regr.)** |
 | **15 s Switch (native ASTC)** | **TOTK** | `22.87 FPS` \| `1% 1.12` \| `6,156,174 KB` | **`25.35 FPS` \| `1% 2.21` \| `6,100,884 KB`** | **`+10.84% FPS` \| `+97.77% 1%` \| `-0.90% RSS`** | **PASS (non-overlap, `fb=0`)** |
