@@ -9,6 +9,7 @@ use crate::bc6h::{decode_bc6h_surface, decode_bc6h_surface_compat, decode_bc6h_s
 use crate::bc7::{decode_bc7_surface, decode_bc7_surface_parallel};
 use crate::bc7_enc::{encode_bc7_surface, Bc7EncError, Bc7Extent};
 use crate::etc2::{decode_etc2_surface, Etc2Error, Etc2Extent, Etc2Format};
+use crate::surface::{decode_bcn_surface_multi, RyuBcnSurfaceDesc};
 
 pub const RYU_BCN_SUCCESS: i32 = 0;
 pub const RYU_BCN_ERR_NULL_PTR: i32 = -1;
@@ -504,6 +505,31 @@ pub unsafe extern "C" fn ryu_bcn_encode_bc7(
         Ok(()) => RYU_BCN_SUCCESS,
         Err(Bc7EncError::InvalidDimensions) => RYU_BCN_ERR_INVALID_DIM,
         Err(Bc7EncError::BufferTooSmall) => RYU_BCN_ERR_BUFFER_TOO_SMALL,
+    }
+}
+
+/// Decodes an entire multi-mip/multi-layer/3D BC1-BC7 surface in a single pass.
+///
+/// # Safety
+/// `src_ptr` (`src_len`), `dst_ptr` (`dst_len`), and `desc` must be non-null and valid,
+/// with `src_ptr` and `dst_ptr` non-overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_bcn_decode_surface(
+    src_ptr: *const u8,
+    src_len: usize,
+    dst_ptr: *mut u8,
+    dst_len: usize,
+    desc: *const RyuBcnSurfaceDesc,
+) -> i32 {
+    if src_ptr.is_null() || dst_ptr.is_null() || desc.is_null() {
+        return RYU_BCN_ERR_NULL_PTR;
+    }
+    let src = std::slice::from_raw_parts(src_ptr, src_len);
+    let dst = std::slice::from_raw_parts_mut(dst_ptr, dst_len);
+    let d = *desc;
+    match decode_bcn_surface_multi(src, dst, &d) {
+        Ok(()) => RYU_BCN_SUCCESS,
+        Err(_) => RYU_BCN_ERR_BUFFER_TOO_SMALL,
     }
 }
 

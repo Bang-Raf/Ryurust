@@ -2,6 +2,7 @@ using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace Ryujinx.Graphics.Texture
 {
@@ -32,6 +33,20 @@ namespace Ryujinx.Graphics.Texture
         private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _etc2Pta;
         private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _etc2Rgba;
         private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _encodeBc7;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, RyuBcnSurfaceDesc*, int> _decodeSurface;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RyuBcnSurfaceDesc
+        {
+            public int Kind;
+            public int Width;
+            public int Height;
+            public int Depth;
+            public int Levels;
+            public int Layers;
+            public int WidthAlign;
+            public int Signed;
+        }
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -71,6 +86,7 @@ namespace Ryujinx.Graphics.Texture
                     _etc2Pta = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_bcn_decode_etc2_pta");
                     _etc2Rgba = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_bcn_decode_etc2_rgba");
                     _encodeBc7 = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_bcn_encode_bc7");
+                    _decodeSurface = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, RyuBcnSurfaceDesc*, int>)GetExportPtr(handle, "ryu_bcn_decode_surface");
 
                     if (_version != null)
                     {
@@ -97,6 +113,7 @@ namespace Ryujinx.Graphics.Texture
                         && _etc2Pta != null
                         && _etc2Rgba != null
                         && _encodeBc7 != null
+                        && _decodeSurface != null
                         && version >= 0x00010000;
                 }
             }
@@ -241,6 +258,43 @@ namespace Ryujinx.Graphics.Texture
             fixed (byte* pDst = dst)
             {
                 return _encodeBc7(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, width, height, depth, levels, layers) == 0;
+            }
+        }
+
+        public static bool TryDecodeSurface(
+            int kind,
+            ReadOnlySpan<byte> src,
+            Span<byte> dst,
+            int width,
+            int height,
+            int depth,
+            int levels,
+            int layers,
+            int widthAlign,
+            bool signed)
+        {
+            if (!IsAvailable || width <= 0 || height <= 0 || depth <= 0 || levels <= 0 || layers <= 0 || src.IsEmpty || dst.IsEmpty)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            RyuBcnSurfaceDesc desc = new()
+            {
+                Kind = kind,
+                Width = width,
+                Height = height,
+                Depth = depth,
+                Levels = levels,
+                Layers = layers,
+                WidthAlign = widthAlign,
+                Signed = signed ? 1 : 0,
+            };
+
+            fixed (byte* pSrc = src)
+            fixed (byte* pDst = dst)
+            {
+                return _decodeSurface(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, &desc) == 0;
             }
         }
     }

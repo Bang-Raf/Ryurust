@@ -433,6 +433,34 @@ Cumulative counterbalanced ABBA (`v0.2.0-rc.2` baseline -> `v0.2.0-rc.3`, Vulkan
 | **15 s Switch** | **SMP** | `59.78 FPS` \| `1% 38.91` \| `15.57u` | **`59.83 FPS` \| `1% 41.37` \| `14.88u`** | **`+0.08% FPS` \| `+6.31% 1%` \| `-4.49% CPU`** | **PASS (non-overlap, `fb=0`)** |
 | **15 s Unbounded** | **SMBJ** | `190.00 FPS` \| `p99 22.97 ms` | **`207.23 FPS` \| `p99 21.44 ms`** | **`+9.07% FPS` \| `-6.65% p99`** | **PASS (non-overlap, `fb=0`)** |
 
+### 9.7 Phase 6 (`v0.2.0-rc.4`): Wave 2 Counterbalanced ABBA Rewrites (`ryu-tegra-swizzle`, `ryu-texture-bcn`, `ryu-storage-fs`, `ryu-audio-mixer`)
+
+Wave 2 evaluated four additional Rust/FFI subsystems against the exact two-level ABBA protocol (`v0.2.0-rc.3` baseline):
+
+1. **Stage 6 (`ryu-tegra-swizzle` multi-mip / multi-layer / `gobX` parallel surface deswizzle & swizzle — ACCEPTED)**:
+   - Added `surface.rs` (`ryu_swizzle_surface_bl_to_linear`, `ryu_swizzle_surface_linear_to_bl` iterating all mip levels, slices/layers, `gobBlocksInX > 1`, and dispatching larger payloads via Rayon) and wired both `LayoutConverter.ConvertBlockLinearToLinear` and `ConvertLinearToBlockLinear` multi-level overloads in C#.
+   - **L1 (`RyurustBench`)**: exact parity across `BL->Linear 512x512 RGBA8` (`32.43 -> 26.53 us`, `1.22x`), `BL->Linear Array 1024x1024x16 mip=6 ASTC` (`314.35 -> 85.17 us`, **3.69x**, `nonOverlap=True`), and `BL->Linear gobX=2 512x512 RGBA8` (`37.09 -> 20.41 us`, **1.82x**, `nonOverlap=True`).
+   - **L2 (TOTK 20 s Switch `--enable-texture-recompression`)**: cut `ryu_tegra_swizzle` FFI calls **-78.4%** (`1,089 -> 235`), `p99FrameMs -54.85%` (`174.71 -> 78.89 ms`, non-overlap), `USER_S -2.77%` (`39.56 -> 38.47 s`, non-overlap), `MAX_RSS_KB -0.18%` (`5,668,174 -> 5,658,192 KB`, non-overlap), `avgFps +3.30%`, `fallbacks=0`.
+2. **Stage 7 (`ryu-texture-bcn` multi-mip / multi-layer / 3D parallel surface decode — ACCEPTED)**:
+   - Added `surface.rs` (`ryu_bcn_decode_surface` handling `BC1`–`BC7` across full `(width, height, depth, levels, layers)` block-linear surfaces plus cropped `decode_bc6h_block_cropped`) and wired `BCnDecoder.TryDecodeNativeSlices`.
+   - **L1 (`RyurustBench`)**: exact byte parity with `BC7 Decode Array 256x256x16 mip=6` `12.34 ms -> 2.03 ms` (**6.09x**, `nonOverlap=True`), `BC3 Decode Array 256x256x16 mip=6` `3.27 ms -> 353.75 us` (**9.23x**, `nonOverlap=True`), and `BC6H Signed Odd 13x17 mip=5` `2.72 -> 1.47 us` (**1.85x**, `nonOverlap=True`).
+   - **L2 (SMP 15 s Switch)**: `PASS`, `fallbacks=0`, 0 core regressions.
+3. **Stage 8 (`ryu-storage-fs` parallel NSO0 `LZ4 + SHA-256` loader & zero-LOH `.rodata` scanner — ACCEPTED)**:
+   - Added self-contained FIPS 180-4 `sha256.rs` (runtime `x86_64` SHA-NI hardware acceleration + scalar fallback) and `nso.rs` (`ryu_storage_nso_parse_header`, `ryu_storage_nso_load` padding-gap-only zeroing + Rayon 3-segment parallel `LZ4` + `SHA-256`, and `ryu_storage_nso_scan_ro_info` matching `.NET` `Encoding.ASCII` + `Regex` semantics without a 50–60 MiB UTF-16 LOH allocation), wired into `NsoExecutable.cs`.
+   - **L1 (`RyurustBench`)**: exact `Program`, `BuildId`, and `FormatRoSectionInfo` parity on `NSO Load+Verify 16MiB` (`22.08 ms -> 8.00 ms`, **2.76x**, `nonOverlap=True`).
+   - **L2 incremental (TOTK 15 s Switch, Stage 7 -> Stage 8)**: `timeToFirstFrameMs` **`10,536.44 -> 9,978.60 ms` (`-5.29%` / `-557.84 ms`, non-overlap)**, `SYS_S` **`7.89 -> 6.75 s` (`-14.44%`, non-overlap)**, `ryu_storage_fs` calls `1 -> 9`, identical `PrintRoSectionInfo` across `rtld`/`main`/`subsdk0`/`sdk`, `fallbacks=0`.
+4. **Stage 9 (`ryu-audio-mixer` `MixRamp` & `MixRampGrouped` — REJECTED & KEPT DISABLED)**:
+   - Re-benchmarking `ryu-audio-mixer` with Tiered-PGO JIT warmup and counterbalanced ABBA (`C#1 -> Rs1 -> Rs2 -> C#2`) proved the prior single-pass `2.18x` reading was a Tier-0 JIT cold-start artifact: steady-state `.NET 10` Tier-1 JIT measured **`133.2 ns` vs `571.2 ns` (`0.23x`)** on `MixRamp 240 samples` and **`1.91 us` vs `8.27 us` (`0.23x`)** on `MixRampGrouped 16ch x 240` (`nonOverlap=False`). Kept `DefaultOptimal = false` and `ACTIVE_LIBS` at `23` active libraries.
+
+Cumulative counterbalanced ABBA (`v0.2.0-rc.3` baseline -> `v0.2.0-rc.4`, Vulkan + `gamemoderun`):
+
+| Benchmark | Title | Baseline mean (`rc.3`) | Candidate mean (`rc.4`) | Delta | ABBA Verdict |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **20 s Switch `--recomp`** | **TOTK** | `24.51 FPS` \| `ttff 9,891.35 ms` \| `5,675,328 KB` | `24.62 FPS` \| `ttff 9,847.51 ms` \| `5,657,724 KB` | `+0.49% FPS` \| `-0.44% ttff` \| `-0.31% RSS` | **PASS (`fb=0`, 0 core regr.)** |
+| **15 s Switch (native ASTC)** | **TOTK** | `22.87 FPS` \| `1% 1.12` \| `6,156,174 KB` | **`25.35 FPS` \| `1% 2.21` \| `6,100,884 KB`** | **`+10.84% FPS` \| `+97.77% 1%` \| `-0.90% RSS`** | **PASS (non-overlap, `fb=0`)** |
+| **15 s Switch** | **SMP** | `59.77 FPS` \| `1% 38.91` \| `ttff 7,864.86 ms` \| `5,580,938 KB` \| `15.06u+3.48s` | **`59.83 FPS` \| `1% 41.44` \| `ttff 7,750.60 ms` \| `5,484,954 KB` \| `14.80u+3.30s`** | **`+0.09% FPS` \| `+6.52% 1%` \| `-1.45% ttff` \| `-1.72% RSS` \| `-1.76%u/-5.17%s`** | **PASS (all non-overlap, `fb=0`)** |
+| **15 s Unbounded** | **SMBJ** | `212.44 FPS` \| `ttff 7,438.29 ms` \| `3,761,610 KB` | **`219.64 FPS` \| `ttff 7,293.56 ms` \| `3,631,420 KB`** | **`+3.39% FPS` \| `-1.95% ttff` \| `-3.46% RSS`** | **PASS (`FPS`/`ttff` non-overlap, `fb=0`)** |
+
 ## 10. Next steps (future work)
 
 - Complete SPIR-V emission in `ryu-shader-transpiler` before wiring it into `Ryujinx.Graphics.Shader`.

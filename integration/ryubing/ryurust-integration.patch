@@ -2997,10 +2997,10 @@ index 1053f6f..4e4bb63 100644
              Buffer16 inputBlock,
              Span<int> outputBuffer,
 diff --git a/src/Ryujinx.Graphics.Texture/BCnDecoder.cs b/src/Ryujinx.Graphics.Texture/BCnDecoder.cs
-index d7b1f0f..435a129 100644
+index d7b1f0f..e217fd9 100644
 --- a/src/Ryujinx.Graphics.Texture/BCnDecoder.cs
 +++ b/src/Ryujinx.Graphics.Texture/BCnDecoder.cs
-@@ -13,6 +13,79 @@ namespace Ryujinx.Graphics.Texture
+@@ -13,6 +13,110 @@ namespace Ryujinx.Graphics.Texture
          private const int BlockWidth = 4;
          private const int BlockHeight = 4;
  
@@ -3029,6 +3029,37 @@ index d7b1f0f..435a129 100644
 +            int widthAlign,
 +            bool signed)
 +        {
++            if (levels > 1 || layers > 1 || depth > 1)
++            {
++                int nativeKind = kind switch
++                {
++                    BcnNativeKind.Bc1 => 1,
++                    BcnNativeKind.Bc2 => 2,
++                    BcnNativeKind.Bc3 => 3,
++                    BcnNativeKind.Bc4 => 4,
++                    BcnNativeKind.Bc5 => 5,
++                    BcnNativeKind.Bc6h => 6,
++                    BcnNativeKind.Bc7 => 7,
++                    _ => 0,
++                };
++
++                if (nativeKind != 0 &&
++                    NativeTextureBcn.TryDecodeSurface(
++                        nativeKind,
++                        data,
++                        outputSpan,
++                        width,
++                        height,
++                        depth,
++                        levels,
++                        layers,
++                        widthAlign,
++                        signed))
++                {
++                    return true;
++                }
++            }
++
 +            int inputOffset = 0;
 +            int outputOffset = 0;
 +
@@ -3080,7 +3111,7 @@ index d7b1f0f..435a129 100644
          public static MemoryOwner<byte> DecodeBC1(ReadOnlySpan<byte> data, int width, int height, int depth, int levels, int layers)
          {
              int size = 0;
-@@ -24,6 +97,11 @@ namespace Ryujinx.Graphics.Texture
+@@ -24,6 +128,11 @@ namespace Ryujinx.Graphics.Texture
  
              MemoryOwner<byte> output = MemoryOwner<byte>.Rent(size);
  
@@ -3092,7 +3123,7 @@ index d7b1f0f..435a129 100644
              Span<byte> tile = stackalloc byte[BlockWidth * BlockHeight * 4];
  
              Span<uint> tileAsUint = MemoryMarshal.Cast<byte, uint>(tile);
-@@ -112,6 +190,11 @@ namespace Ryujinx.Graphics.Texture
+@@ -112,6 +221,11 @@ namespace Ryujinx.Graphics.Texture
  
              MemoryOwner<byte> output = MemoryOwner<byte>.Rent(size);
  
@@ -3104,7 +3135,7 @@ index d7b1f0f..435a129 100644
              Span<byte> tile = stackalloc byte[BlockWidth * BlockHeight * 4];
  
              Span<uint> tileAsUint = MemoryMarshal.Cast<byte, uint>(tile);
-@@ -207,6 +290,11 @@ namespace Ryujinx.Graphics.Texture
+@@ -207,6 +321,11 @@ namespace Ryujinx.Graphics.Texture
  
              MemoryOwner<byte> output = MemoryOwner<byte>.Rent(size);
  
@@ -3116,7 +3147,7 @@ index d7b1f0f..435a129 100644
              Span<byte> tile = stackalloc byte[BlockWidth * BlockHeight * 4];
              Span<byte> rPal = stackalloc byte[8];
  
-@@ -308,6 +396,11 @@ namespace Ryujinx.Graphics.Texture
+@@ -308,6 +427,11 @@ namespace Ryujinx.Graphics.Texture
              MemoryOwner<byte> output = MemoryOwner<byte>.Rent(size);
              Span<byte> outputSpan = output.Span;
  
@@ -3128,7 +3159,7 @@ index d7b1f0f..435a129 100644
              ReadOnlySpan<ulong> data64 = MemoryMarshal.Cast<byte, ulong>(data);
  
              Span<byte> tile = stackalloc byte[BlockWidth * BlockHeight];
-@@ -415,6 +508,11 @@ namespace Ryujinx.Graphics.Texture
+@@ -415,6 +539,11 @@ namespace Ryujinx.Graphics.Texture
  
              MemoryOwner<byte> output = MemoryOwner<byte>.Rent(size);
  
@@ -3140,7 +3171,7 @@ index d7b1f0f..435a129 100644
              ReadOnlySpan<ulong> data64 = MemoryMarshal.Cast<byte, ulong>(data);
  
              Span<byte> rTile = stackalloc byte[BlockWidth * BlockHeight * 2];
-@@ -538,6 +636,11 @@ namespace Ryujinx.Graphics.Texture
+@@ -538,6 +667,11 @@ namespace Ryujinx.Graphics.Texture
              MemoryOwner<byte> output = MemoryOwner<byte>.Rent(size);
              Span<byte> outputSpan = output.Span;
  
@@ -3152,7 +3183,7 @@ index d7b1f0f..435a129 100644
              int inputOffset = 0;
              int outputOffset = 0;
  
-@@ -577,6 +680,11 @@ namespace Ryujinx.Graphics.Texture
+@@ -577,6 +711,11 @@ namespace Ryujinx.Graphics.Texture
              MemoryOwner<byte> output = MemoryOwner<byte>.Rent(size);
              Span<byte> outputSpan = output.Span;
  
@@ -3249,7 +3280,7 @@ index cb3fccb..bd82457 100644
              Span<uint> tile = stackalloc uint[BlockWidth * BlockHeight];
  
 diff --git a/src/Ryujinx.Graphics.Texture/LayoutConverter.cs b/src/Ryujinx.Graphics.Texture/LayoutConverter.cs
-index 143c362..5daf0f2 100644
+index 143c362..2193e32 100644
 --- a/src/Ryujinx.Graphics.Texture/LayoutConverter.cs
 +++ b/src/Ryujinx.Graphics.Texture/LayoutConverter.cs
 @@ -19,6 +19,11 @@ namespace Ryujinx.Graphics.Texture
@@ -3264,7 +3295,48 @@ index 143c362..5daf0f2 100644
              int gobHeight = gobBlocksInY * GobHeight;
  
              int strideTrunc = BitUtils.AlignDown(width * bytesPerPixel, 16);
-@@ -178,6 +183,47 @@ namespace Ryujinx.Graphics.Texture
+@@ -124,6 +129,40 @@ namespace Ryujinx.Graphics.Texture
+             MemoryOwner<byte> outputOwner = MemoryOwner<byte>.Rent(outSize);
+             Span<byte> output = outputOwner.Span;
+ 
++            if (NativeTegraSwizzle.IsAvailable &&
++                bytesPerPixel != 12 &&
++                output.Length >= 16384 &&
++                levels is > 0 and <= 32 &&
++                (depth == sliceDepth || levels == 1))
++            {
++                Span<nuint> mipOffsets = stackalloc nuint[levels];
++                for (int l = 0; l < levels; l++)
++                {
++                    mipOffsets[l] = (nuint)sizeInfo.GetMipOffset(l);
++                }
++
++                if (NativeTegraSwizzle.TrySurfaceBlockLinearToLinear(
++                    output,
++                    data,
++                    width,
++                    height,
++                    depth,
++                    sliceDepth,
++                    levels,
++                    layers,
++                    blockWidth,
++                    blockHeight,
++                    bytesPerPixel,
++                    gobBlocksInY,
++                    gobBlocksInZ,
++                    gobBlocksInTileX,
++                    sizeInfo.LayerSize,
++                    mipOffsets))
++                {
++                    return outputOwner;
++                }
++            }
++
+             int outOffs = 0;
+ 
+             int mipGobBlocksInY = gobBlocksInY;
+@@ -178,6 +217,47 @@ namespace Ryujinx.Graphics.Texture
  
                  int sd = Math.Max(1, sliceDepth >> level);
  
@@ -3312,7 +3384,7 @@ index 143c362..5daf0f2 100644
                  unsafe bool Convert<T>(Span<byte> output, ReadOnlySpan<byte> data) where T : unmanaged
                  {
                      fixed (byte* outputPtr = output, dataPtr = data)
-@@ -294,6 +340,11 @@ namespace Ryujinx.Graphics.Texture
+@@ -294,6 +374,11 @@ namespace Ryujinx.Graphics.Texture
              int gobBlocksInY,
              ReadOnlySpan<byte> data)
          {
@@ -3324,7 +3396,48 @@ index 143c362..5daf0f2 100644
              int gobHeight = gobBlocksInY * GobHeight;
  
              int strideTrunc = BitUtils.AlignDown(width * bytesPerPixel, 16);
-@@ -446,6 +497,47 @@ namespace Ryujinx.Graphics.Texture
+@@ -392,6 +477,40 @@ namespace Ryujinx.Graphics.Texture
+                 output = new byte[sizeInfo.TotalSize];
+             }
+ 
++            if (NativeTegraSwizzle.IsAvailable &&
++                bytesPerPixel != 12 &&
++                output.Length >= 16384 &&
++                levels is > 0 and <= 32 &&
++                (depth == sliceDepth || levels == 1))
++            {
++                Span<nuint> mipOffsets = stackalloc nuint[levels];
++                for (int l = 0; l < levels; l++)
++                {
++                    mipOffsets[l] = (nuint)sizeInfo.GetMipOffset(l);
++                }
++
++                if (NativeTegraSwizzle.TrySurfaceLinearToBlockLinear(
++                    output,
++                    data,
++                    width,
++                    height,
++                    depth,
++                    sliceDepth,
++                    levels,
++                    layers,
++                    blockWidth,
++                    blockHeight,
++                    bytesPerPixel,
++                    gobBlocksInY,
++                    gobBlocksInZ,
++                    gobBlocksInTileX,
++                    sizeInfo.LayerSize,
++                    mipOffsets))
++                {
++                    return output;
++                }
++            }
++
+             int inOffs = 0;
+ 
+             int mipGobBlocksInY = gobBlocksInY;
+@@ -446,6 +565,47 @@ namespace Ryujinx.Graphics.Texture
  
                  int sd = Math.Max(1, sliceDepth >> level);
  
@@ -4410,6 +4523,111 @@ index 25c89ba..2ab1ce1 100644
          public void WriteUInt32(uint value) => WriteUnmanagedType(ref value);
          public void WriteInt64(long value) => WriteUnmanagedType(ref value);
          public void WriteUInt64(ulong value) => WriteUnmanagedType(ref value);
+diff --git a/src/Ryujinx.HLE/Loaders/Executables/NsoExecutable.cs b/src/Ryujinx.HLE/Loaders/Executables/NsoExecutable.cs
+index 84f229d..53b836b 100644
+--- a/src/Ryujinx.HLE/Loaders/Executables/NsoExecutable.cs
++++ b/src/Ryujinx.HLE/Loaders/Executables/NsoExecutable.cs
+@@ -2,9 +2,12 @@ using LibHac.Common.FixedArrays;
+ using LibHac.Fs;
+ using LibHac.Loader;
+ using LibHac.Tools.FsSystem;
++using Ryujinx.Common;
+ using Ryujinx.Common.Helper;
+ using Ryujinx.Common.Logging;
+ using System;
++using System.Buffers;
++using System.Runtime.InteropServices;
+ using System.Text;
+ using System.Text.RegularExpressions;
+ 
+@@ -32,6 +35,54 @@ namespace Ryujinx.HLE.Loaders.Executables
+ 
+         public NsoExecutable(IStorage inStorage, string name = null)
+         {
++            if (NativeStorageFs.IsAvailable &&
++                inStorage.GetSize(out long rawSize).IsSuccess() &&
++                rawSize >= 0x100 &&
++                rawSize <= int.MaxValue)
++            {
++                Span<byte> hdr = stackalloc byte[0x100];
++                if (inStorage.Read(0, hdr).IsSuccess() &&
++                    NativeStorageFs.TryNsoParseHeader(hdr, out NativeStorageFs.NsoHeaderInfo info) &&
++                    info.RequiredRawBytes >= 0x100 &&
++                    info.RequiredRawBytes <= (ulong)rawSize)
++                {
++                    ulong progEnd = (ulong)info.DataMemOffset + info.DataSize;
++                    if (progEnd > 0 && progEnd <= int.MaxValue)
++                    {
++                        int requiredRaw = (int)info.RequiredRawBytes;
++                        byte[] rawBuf = ArrayPool<byte>.Shared.Rent(requiredRaw);
++                        try
++                        {
++                            hdr.CopyTo(rawBuf);
++                            int rem = requiredRaw - 0x100;
++                            if (rem == 0 || inStorage.Read(0x100, rawBuf.AsSpan(0x100, rem)).IsSuccess())
++                            {
++                                byte[] prog = GC.AllocateUninitializedArray<byte>((int)progEnd);
++                                if (NativeStorageFs.TryNsoLoad(rawBuf.AsSpan(0, requiredRaw), prog, out info))
++                                {
++                                    Program = prog;
++                                    TextOffset = info.TextMemOffset;
++                                    RoOffset = info.RoMemOffset;
++                                    DataOffset = info.DataMemOffset;
++                                    TextSize = info.TextSize;
++                                    RoSize = info.RoSize;
++                                    DataSize = info.DataSize;
++                                    BssSize = info.BssSize;
++                                    Name = name;
++                                    info.CopyBuildIdTo(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref BuildId, 1)));
++                                    PrintRoSectionInfo();
++                                    return;
++                                }
++                            }
++                        }
++                        finally
++                        {
++                            ArrayPool<byte>.Shared.Return(rawBuf);
++                        }
++                    }
++                }
++            }
++
+             NsoReader reader = new();
+ 
+             reader.Initialize(inStorage.AsFile(OpenMode.Read)).ThrowIfFailure();
+@@ -66,8 +117,13 @@ namespace Ryujinx.HLE.Loaders.Executables
+             return uncompressedSize;
+         }
+ 
+-        private void PrintRoSectionInfo()
++        internal string FormatRoSectionInfo()
+         {
++            if (NativeStorageFs.IsAvailable && NativeStorageFs.TryNsoScanRoInfo(Ro, out string nativeSummary))
++            {
++                return nativeSummary;
++            }
++
+             string rawTextBuffer = Encoding.ASCII.GetString(Ro);
+             StringBuilder stringBuilder = new();
+ 
+@@ -108,9 +164,15 @@ namespace Ryujinx.HLE.Loaders.Executables
+                 stringBuilder.AppendLine($"{libHeader}{libContent}");
+             }
+ 
+-            if (stringBuilder.Length > 0)
++            return stringBuilder.ToString().TrimEnd('\r', '\n');
++        }
++
++        private void PrintRoSectionInfo()
++        {
++            string summary = FormatRoSectionInfo();
++            if (!string.IsNullOrEmpty(summary))
+             {
+-                Logger.Info?.Print(LogClass.Loader, $"{Name}:\n{stringBuilder.ToString().TrimEnd('\r', '\n')}");
++                Logger.Info?.Print(LogClass.Loader, $"{Name}:\n{summary}");
+             }
+         }
+     }
 diff --git a/src/Ryujinx.HLE/Utilities/PartitionFileSystemUtils.cs b/src/Ryujinx.HLE/Utilities/PartitionFileSystemUtils.cs
 index e65fac4..06add4d 100644
 --- a/src/Ryujinx.HLE/Utilities/PartitionFileSystemUtils.cs

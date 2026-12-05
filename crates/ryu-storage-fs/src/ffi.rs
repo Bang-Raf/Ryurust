@@ -1,6 +1,7 @@
 use crate::aes_ctr::{decrypt_nca_ctr, decrypt_nca_ctr_inplace};
 use crate::deflate_codec::decompress_deflate_block;
 use crate::lz4_codec::{compress_lz4_block, decompress_lz4_block};
+use crate::nso::{load_nso_segments, parse_nso_header, scan_ro_section_info, RyuNsoHeaderInfo};
 use crate::pfs0::{find_pfs0_file, get_pfs0_entry, parse_pfs0_header};
 use crate::zstd_codec::{compress_zstd_block, decompress_zstd_block};
 use std::slice;
@@ -357,6 +358,95 @@ pub unsafe extern "C" fn ryu_storage_pfs0_get_entry(
     }
 }
 
+/// # Safety
+/// `hdr_ptr` must be valid for reads of `hdr_len` bytes, and `out_info` must be valid for
+/// writing one `RyuNsoHeaderInfo`.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_storage_nso_parse_header(
+    hdr_ptr: *const u8,
+    hdr_len: usize,
+    out_info: *mut RyuNsoHeaderInfo,
+) -> i32 {
+    if hdr_ptr.is_null() || out_info.is_null() {
+        return RYU_STORAGE_ERR_NULL_PTR;
+    }
+
+    let hdr = slice::from_raw_parts(hdr_ptr, hdr_len);
+    match parse_nso_header(hdr) {
+        Ok(info) => {
+            *out_info = info;
+            RYU_STORAGE_OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// # Safety
+/// `raw_ptr` must be valid for reads of `raw_len` bytes, `dst_ptr` must be valid for
+/// writes of `dst_len` bytes without overlapping `raw_ptr`, and `out_info` must be valid
+/// for writing one `RyuNsoHeaderInfo`.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_storage_nso_load(
+    raw_ptr: *const u8,
+    raw_len: usize,
+    dst_ptr: *mut u8,
+    dst_len: usize,
+    out_info: *mut RyuNsoHeaderInfo,
+) -> i32 {
+    if raw_ptr.is_null() || dst_ptr.is_null() || out_info.is_null() {
+        return RYU_STORAGE_ERR_NULL_PTR;
+    }
+
+    let raw = slice::from_raw_parts(raw_ptr, raw_len);
+    let dst = slice::from_raw_parts_mut(dst_ptr, dst_len);
+    match load_nso_segments(raw, dst) {
+        Ok(info) => {
+            *out_info = info;
+            RYU_STORAGE_OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// # Safety
+/// `ro_ptr` must be valid for reads of `ro_len` bytes (when `ro_len > 0`), `out_ptr` for
+/// writes of `out_cap` bytes (when `out_cap > 0`), and `out_len` for writing one `usize`.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_storage_nso_scan_ro_info(
+    ro_ptr: *const u8,
+    ro_len: usize,
+    use_crlf: u8,
+    out_ptr: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if out_len.is_null() || (ro_len > 0 && ro_ptr.is_null()) || (out_cap > 0 && out_ptr.is_null()) {
+        return RYU_STORAGE_ERR_NULL_PTR;
+    }
+
+    let ro = if ro_len == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(ro_ptr, ro_len)
+    };
+    let out = if out_cap == 0 {
+        &mut []
+    } else {
+        slice::from_raw_parts_mut(out_ptr, out_cap)
+    };
+
+    match scan_ro_section_info(ro, use_crlf != 0, out) {
+        Ok(len) => {
+            *out_len = len;
+            RYU_STORAGE_OK
+        }
+        Err((code, needed)) => {
+            *out_len = needed;
+            code
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +568,18 @@ mod tests {
             );
             assert_eq!(
                 ryu_storage_deflate_decompress_block(s, 32, d, cap, ptr::null_mut()),
+                E
+            );
+            let mut nso_info = std::mem::zeroed::<RyuNsoHeaderInfo>();
+            assert_eq!(ryu_storage_nso_parse_header(np, 256, &mut nso_info), E);
+            assert_eq!(ryu_storage_nso_parse_header(s, 32, ptr::null_mut()), E);
+            assert_eq!(ryu_storage_nso_load(np, 256, d, cap, &mut nso_info), E);
+            assert_eq!(ryu_storage_nso_load(s, 32, nm, cap, &mut nso_info), E);
+            assert_eq!(ryu_storage_nso_load(s, 32, d, cap, ptr::null_mut()), E);
+            assert_eq!(ryu_storage_nso_scan_ro_info(np, 1, 0, d, cap, &mut n), E);
+            assert_eq!(ryu_storage_nso_scan_ro_info(s, 1, 0, nm, 1, &mut n), E);
+            assert_eq!(
+                ryu_storage_nso_scan_ro_info(s, 1, 0, d, cap, ptr::null_mut()),
                 E
             );
         }

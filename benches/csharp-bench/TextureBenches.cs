@@ -159,6 +159,83 @@ namespace RyurustBench
                     sp,
                     parity && strict ? "keep" : "fail"));
             }
+
+            // Stage 7: Multi-mip/multi-layer BC3/BC7/BC6 unified surface decode
+            const int mw = 256, mh = 256, mLevels = 6, mLayers = 16;
+            int mInBytes = 0;
+            for (int l = 0; l < mLevels; l++)
+            {
+                int bx = Math.Max(1, mw >> l) + 3 >> 2;
+                int by = Math.Max(1, mh >> l) + 3 >> 2;
+                mInBytes += bx * by * 16 * mLayers;
+            }
+            byte[] mSrc = MakeBytes(mInBytes, 61);
+
+            var multiDecodeCases = new (string Name, Func<ReadOnlySpan<byte>, MemoryOwner<byte>> Run, int Iters)[]
+            {
+                ("BC7 Decode Array 256x256x16 mip=6", s => BCnDecoder.DecodeBC7(s, mw, mh, 1, mLevels, mLayers), 12),
+                ("BC3 Decode Array 256x256x16 mip=6", s => BCnDecoder.DecodeBC3(s, mw, mh, 1, mLevels, mLayers), 15),
+            };
+
+            foreach (var mc in multiDecodeCases)
+            {
+                RyurustRuntime.BypassNative = true;
+                using MemoryOwner<byte> mCs = mc.Run(mSrc);
+                RyurustRuntime.BypassNative = false;
+                using MemoryOwner<byte> mRs = mc.Run(mSrc);
+                bool mParity = mCs.Span.SequenceEqual(mRs.Span);
+
+                RyurustRuntime.BypassNative = true;
+                var (_, mcs1) = BenchRunner.Measure(() => { using var o = mc.Run(mSrc); }, mc.Iters);
+                RyurustRuntime.BypassNative = false;
+                var (_, mrs1) = BenchRunner.Measure(() => { using var o = mc.Run(mSrc); }, mc.Iters);
+                var (_, mrs2) = BenchRunner.Measure(() => { using var o = mc.Run(mSrc); }, mc.Iters);
+                RyurustRuntime.BypassNative = true;
+                var (_, mcs2) = BenchRunner.Measure(() => { using var o = mc.Run(mSrc); }, mc.Iters);
+                RyurustRuntime.BypassNative = false;
+
+                double mcsMed = 0.5 * (mcs1 + mcs2);
+                double mrsMed = 0.5 * (mrs1 + mrs2);
+                double msp = mcsMed / Math.Max(1.0, mrsMed);
+                bool mstrict = Math.Max(mrs1, mrs2) < Math.Min(mcs1, mcs2) && msp >= 1.20;
+                results.Add(new(
+                    "ryu-texture-bcn",
+                    mc.Name,
+                    mParity,
+                    mParity ? $"exact C#=[{mcs1:F0},{mcs2:F0}] Rs=[{mrs1:F0},{mrs2:F0}] nonOverlap={mstrict}" : "mismatch",
+                    mcsMed,
+                    mrsMed,
+                    msp,
+                    mParity && mstrict ? "keep" : "fail"));
+            }
+
+            // Odd-dimension mip chain BC6H parity verification (13x17, levels=5)
+            int oddBytes = 0;
+            for (int l = 0; l < 5; l++)
+            {
+                int bx = (Math.Max(1, 13 >> l) + 3) >> 2;
+                int by = (Math.Max(1, 17 >> l) + 3) >> 2;
+                oddBytes += bx * by * 16;
+            }
+            byte[] oddSrc = MakeBytes(oddBytes, 77);
+            RyurustRuntime.BypassNative = true;
+            using MemoryOwner<byte> oddCs = BCnDecoder.DecodeBC6(oddSrc, 13, 17, 1, 5, 1, true);
+            RyurustRuntime.BypassNative = false;
+            using MemoryOwner<byte> oddRs = BCnDecoder.DecodeBC6(oddSrc, 13, 17, 1, 5, 1, true);
+            bool oddParity = oddCs.Span.SequenceEqual(oddRs.Span);
+            RyurustRuntime.BypassNative = true;
+            var (_, ocs1) = BenchRunner.Measure(() => { using var o = BCnDecoder.DecodeBC6(oddSrc, 13, 17, 1, 5, 1, true); }, 200);
+            RyurustRuntime.BypassNative = false;
+            var (_, ors1) = BenchRunner.Measure(() => { using var o = BCnDecoder.DecodeBC6(oddSrc, 13, 17, 1, 5, 1, true); }, 200);
+            var (_, ors2) = BenchRunner.Measure(() => { using var o = BCnDecoder.DecodeBC6(oddSrc, 13, 17, 1, 5, 1, true); }, 200);
+            RyurustRuntime.BypassNative = true;
+            var (_, ocs2) = BenchRunner.Measure(() => { using var o = BCnDecoder.DecodeBC6(oddSrc, 13, 17, 1, 5, 1, true); }, 200);
+            RyurustRuntime.BypassNative = false;
+            double ocsMed = 0.5 * (ocs1 + ocs2);
+            double orsMed = 0.5 * (ors1 + ors2);
+            double osp = ocsMed / Math.Max(1.0, orsMed);
+            bool ostrict = Math.Max(ors1, ors2) < Math.Min(ocs1, ocs2) && osp >= 1.20;
+            results.Add(new("ryu-texture-bcn", "BC6H Signed Odd 13x17 mip=5", oddParity, oddParity ? $"exact C#=[{ocs1:F0},{ocs2:F0}] Rs=[{ors1:F0},{ors2:F0}] nonOverlap={ostrict}" : "mismatch", ocsMed, orsMed, osp, oddParity ? "keep" : "fail"));
         }
 
         public static void RunAstc(List<BenchCaseResult> results)
@@ -336,6 +413,61 @@ namespace RyurustBench
 
             double sp = csNs / Math.Max(1.0, rsNs);
             results.Add(new("ryu-tegra-swizzle", "BL->Linear 512x512 RGBA8", parity, parity ? "exact" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
+
+            // Stage 6: Multi-mip/multi-layer ASTC8x8 array (1024x1024x16 mip=6) and gobX=2 surface deswizzle
+            const int aw = 1024, ah = 1024, aLevels = 6, aLayers = 16, abw = 8, abh = 8, abpp = 16, agy = 2;
+            var arrSizeInfo = SizeCalculator.GetBlockLinearTextureSize(
+                aw, ah, 1, aLevels, aLayers, abw, abh, abpp, agy, 1, 1);
+            byte[] arrBl = MakeBytes(arrSizeInfo.TotalSize, 31);
+
+            RyurustRuntime.BypassNative = true;
+            using MemoryOwner<byte> csArr = LayoutConverter.ConvertBlockLinearToLinear(
+                aw, ah, 1, 1, aLevels, aLayers, abw, abh, abpp, agy, 1, 1, arrSizeInfo, arrBl);
+            RyurustRuntime.BypassNative = false;
+            using MemoryOwner<byte> rsArr = LayoutConverter.ConvertBlockLinearToLinear(
+                aw, ah, 1, 1, aLevels, aLayers, abw, abh, abpp, agy, 1, 1, arrSizeInfo, arrBl);
+            bool arrParity = csArr.Span.SequenceEqual(rsArr.Span);
+
+            RyurustRuntime.BypassNative = true;
+            var (_, acs1) = BenchRunner.Measure(() => { using var o = LayoutConverter.ConvertBlockLinearToLinear(aw, ah, 1, 1, aLevels, aLayers, abw, abh, abpp, agy, 1, 1, arrSizeInfo, arrBl); }, 10);
+            RyurustRuntime.BypassNative = false;
+            var (_, ars1) = BenchRunner.Measure(() => { using var o = LayoutConverter.ConvertBlockLinearToLinear(aw, ah, 1, 1, aLevels, aLayers, abw, abh, abpp, agy, 1, 1, arrSizeInfo, arrBl); }, 10);
+            var (_, ars2) = BenchRunner.Measure(() => { using var o = LayoutConverter.ConvertBlockLinearToLinear(aw, ah, 1, 1, aLevels, aLayers, abw, abh, abpp, agy, 1, 1, arrSizeInfo, arrBl); }, 10);
+            RyurustRuntime.BypassNative = true;
+            var (_, acs2) = BenchRunner.Measure(() => { using var o = LayoutConverter.ConvertBlockLinearToLinear(aw, ah, 1, 1, aLevels, aLayers, abw, abh, abpp, agy, 1, 1, arrSizeInfo, arrBl); }, 10);
+            RyurustRuntime.BypassNative = false;
+
+            double acsMed = 0.5 * (acs1 + acs2);
+            double arsMed = 0.5 * (ars1 + ars2);
+            double asp = acsMed / Math.Max(1.0, arsMed);
+            bool astrict = Math.Max(ars1, ars2) < Math.Min(acs1, acs2) && asp >= 1.20;
+            results.Add(new("ryu-tegra-swizzle", "BL->Linear Array 1024x1024x16 mip=6 ASTC", arrParity, $"exact C#=[{acs1:F0},{acs2:F0}] Rs=[{ars1:F0},{ars2:F0}] nonOverlap={astrict}", acsMed, arsMed, asp, arrParity && astrict ? "keep" : "fail"));
+
+            const int gw = 512, gh = 512, gbpp = 4, ggy = 2, ggx = 2;
+            var gxSizeInfo = SizeCalculator.GetBlockLinearTextureSize(
+                gw, gh, 1, 1, 1, 1, 1, gbpp, ggy, 1, ggx);
+            byte[] gxBl = MakeBytes(gxSizeInfo.TotalSize, 43);
+
+            RyurustRuntime.BypassNative = true;
+            using MemoryOwner<byte> csGx = LayoutConverter.ConvertBlockLinearToLinear(gw, gh, 1, 1, 1, 1, 1, 1, gbpp, ggy, 1, ggx, gxSizeInfo, gxBl);
+            RyurustRuntime.BypassNative = false;
+            using MemoryOwner<byte> rsGx = LayoutConverter.ConvertBlockLinearToLinear(gw, gh, 1, 1, 1, 1, 1, 1, gbpp, ggy, 1, ggx, gxSizeInfo, gxBl);
+            bool gxParity = csGx.Span.SequenceEqual(rsGx.Span);
+
+            RyurustRuntime.BypassNative = true;
+            var (_, gcs1) = BenchRunner.Measure(() => { using var o = LayoutConverter.ConvertBlockLinearToLinear(gw, gh, 1, 1, 1, 1, 1, 1, gbpp, ggy, 1, ggx, gxSizeInfo, gxBl); }, 60);
+            RyurustRuntime.BypassNative = false;
+            var (_, grs1) = BenchRunner.Measure(() => { using var o = LayoutConverter.ConvertBlockLinearToLinear(gw, gh, 1, 1, 1, 1, 1, 1, gbpp, ggy, 1, ggx, gxSizeInfo, gxBl); }, 60);
+            var (_, grs2) = BenchRunner.Measure(() => { using var o = LayoutConverter.ConvertBlockLinearToLinear(gw, gh, 1, 1, 1, 1, 1, 1, gbpp, ggy, 1, ggx, gxSizeInfo, gxBl); }, 60);
+            RyurustRuntime.BypassNative = true;
+            var (_, gcs2) = BenchRunner.Measure(() => { using var o = LayoutConverter.ConvertBlockLinearToLinear(gw, gh, 1, 1, 1, 1, 1, 1, gbpp, ggy, 1, ggx, gxSizeInfo, gxBl); }, 60);
+            RyurustRuntime.BypassNative = false;
+
+            double gcsMed = 0.5 * (gcs1 + gcs2);
+            double grsMed = 0.5 * (grs1 + grs2);
+            double gsp = gcsMed / Math.Max(1.0, grsMed);
+            bool gstrict = Math.Max(grs1, grs2) < Math.Min(gcs1, gcs2) && gsp >= 1.20;
+            results.Add(new("ryu-tegra-swizzle", "BL->Linear gobX=2 512x512 RGBA8", gxParity, $"exact C#=[{gcs1:F0},{gcs2:F0}] Rs=[{grs1:F0},{grs2:F0}] nonOverlap={gstrict}", gcsMed, grsMed, gsp, gxParity && gstrict ? "keep" : "fail"));
         }
 
         public static void RunTextureMatcher(List<BenchCaseResult> results)

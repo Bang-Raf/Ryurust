@@ -1,5 +1,8 @@
 //! C-ABI Foreign Function Interface for Tegra Block-Linear Swizzling.
 
+use crate::surface::{
+    convert_surface_bl_to_linear, convert_surface_linear_to_bl, RyuSwizzleSurfaceDesc,
+};
 use crate::swizzle::{
     convert_block_linear_to_linear, convert_block_linear_to_linear_parallel,
     convert_linear_to_block_linear, convert_linear_to_block_linear_parallel,
@@ -216,6 +219,64 @@ pub unsafe extern "C" fn ryu_swizzle_pitch_to_block_linear_parallel(
     }
 }
 
+/// Converts a full multi-mip/multi-layer/3D Block-Linear surface to Linear pitch layout.
+///
+/// # Safety
+/// `dst` (`dst_len`), `src` (`src_len`), `desc`, and `mip_offsets` (`mip_count` entries) must be valid
+/// non-null pointers, with `dst` and `src` non-overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_swizzle_surface_bl_to_linear(
+    dst: *mut u8,
+    dst_len: usize,
+    src: *const u8,
+    src_len: usize,
+    desc: *const RyuSwizzleSurfaceDesc,
+    mip_offsets: *const usize,
+    mip_count: usize,
+) -> i32 {
+    if dst.is_null() || src.is_null() || desc.is_null() || mip_offsets.is_null() {
+        return SWIZZLE_STATUS_NULL_POINTER;
+    }
+    let dst_slice = std::slice::from_raw_parts_mut(dst, dst_len);
+    let src_slice = std::slice::from_raw_parts(src, src_len);
+    let mips = std::slice::from_raw_parts(mip_offsets, mip_count);
+    let d = *desc;
+
+    match convert_surface_bl_to_linear(dst_slice, src_slice, &d, mips) {
+        Ok(()) => SWIZZLE_STATUS_SUCCESS,
+        Err(err) => map_error(err),
+    }
+}
+
+/// Converts a Linear pitch surface to a full multi-mip/multi-layer/3D Block-Linear surface.
+///
+/// # Safety
+/// `dst` (`dst_len`), `src` (`src_len`), `desc`, and `mip_offsets` (`mip_count` entries) must be valid
+/// non-null pointers, with `dst` and `src` non-overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_swizzle_surface_linear_to_bl(
+    dst: *mut u8,
+    dst_len: usize,
+    src: *const u8,
+    src_len: usize,
+    desc: *const RyuSwizzleSurfaceDesc,
+    mip_offsets: *const usize,
+    mip_count: usize,
+) -> i32 {
+    if dst.is_null() || src.is_null() || desc.is_null() || mip_offsets.is_null() {
+        return SWIZZLE_STATUS_NULL_POINTER;
+    }
+    let dst_slice = std::slice::from_raw_parts_mut(dst, dst_len);
+    let src_slice = std::slice::from_raw_parts(src, src_len);
+    let mips = std::slice::from_raw_parts(mip_offsets, mip_count);
+    let d = *desc;
+
+    match convert_surface_linear_to_bl(dst_slice, src_slice, &d, mips) {
+        Ok(()) => SWIZZLE_STATUS_SUCCESS,
+        Err(err) => map_error(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +296,14 @@ mod tests {
         unsafe {
             assert_eq!(
                 ryu_swizzle_block_linear_to_pitch(null_mut(), 64, null(), 512, 4, 4, 16, 4, 1),
+                E
+            );
+            assert_eq!(
+                ryu_swizzle_surface_bl_to_linear(null_mut(), 64, null(), 512, null(), null(), 0),
+                E
+            );
+            assert_eq!(
+                ryu_swizzle_surface_linear_to_bl(null_mut(), 512, null(), 64, null(), null(), 0),
                 E
             );
             assert_eq!(

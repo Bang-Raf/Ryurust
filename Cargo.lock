@@ -610,6 +610,7 @@ dependencies = [
  "ctr",
  "libdeflater",
  "lz4_flex",
+ "rayon",
  "zstd",
 ]
 

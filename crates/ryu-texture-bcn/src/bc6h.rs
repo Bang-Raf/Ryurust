@@ -774,7 +774,7 @@ pub fn decode_bc6h_block(block: Block, output: &mut [u64; 16], signed: bool) {
 }
 
 #[inline(always)]
-fn decode_bc6h_block_cropped(
+pub(crate) fn decode_bc6h_block_cropped(
     block: Block,
     output: &mut [u64; 16],
     bw: usize,

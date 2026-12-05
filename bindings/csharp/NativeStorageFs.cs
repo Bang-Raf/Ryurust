@@ -1,6 +1,9 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Ryujinx.Common
 {
@@ -8,6 +11,31 @@ namespace Ryujinx.Common
     {
         private const string LibraryName = "ryu_storage_fs";
         internal const bool DefaultOptimal = true;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct NsoHeaderInfo
+        {
+            public uint TextMemOffset;
+            public uint RoMemOffset;
+            public uint DataMemOffset;
+            public uint TextSize;
+            public uint RoSize;
+            public uint DataSize;
+            public uint BssSize;
+            public uint RequiredRawBytes;
+            public fixed byte BuildId[32];
+
+            public readonly void CopyBuildIdTo(Span<byte> dst)
+            {
+                if (dst.Length >= 32)
+                {
+                    fixed (byte* p = BuildId)
+                    {
+                        new ReadOnlySpan<byte>(p, 32).CopyTo(dst);
+                    }
+                }
+            }
+        }
 
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, byte*, nuint, byte*, byte*, int> _decryptStream;
@@ -21,6 +49,9 @@ namespace Ryujinx.Common
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint*, uint*, int> _pfs0Verify;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, ulong*, ulong*, int> _pfs0Find;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint, ulong*, ulong*, byte*, nuint, nuint*, int> _pfs0GetEntry;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, NsoHeaderInfo*, int> _nsoParseHeader;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, NsoHeaderInfo*, int> _nsoLoad;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte, byte*, nuint, nuint*, int> _nsoScanRoInfo;
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -52,6 +83,9 @@ namespace Ryujinx.Common
                     _pfs0Verify = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint*, uint*, int>)GetExportPtr(handle, "ryu_storage_pfs0_verify_header");
                     _pfs0Find = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, ulong*, ulong*, int>)GetExportPtr(handle, "ryu_storage_pfs0_find_file");
                     _pfs0GetEntry = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, uint, ulong*, ulong*, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_storage_pfs0_get_entry");
+                    _nsoParseHeader = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, NsoHeaderInfo*, int>)GetExportPtr(handle, "ryu_storage_nso_parse_header");
+                    _nsoLoad = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, NsoHeaderInfo*, int>)GetExportPtr(handle, "ryu_storage_nso_load");
+                    _nsoScanRoInfo = (delegate* unmanaged[Cdecl]<byte*, nuint, byte, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_storage_nso_scan_ro_info");
 
                     if (_version != null)
                     {
@@ -70,6 +104,9 @@ namespace Ryujinx.Common
                         && _pfs0Verify != null
                         && _pfs0Find != null
                         && _pfs0GetEntry != null
+                        && _nsoParseHeader != null
+                        && _nsoLoad != null
+                        && _nsoScanRoInfo != null
                         && version >= 0x00010000;
                 }
             }
@@ -125,6 +162,24 @@ namespace Ryujinx.Common
                 if (_lz4Decompress(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, &outBytes) == 0)
                 {
                     decompressedBytes = (int)outBytes;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool TryCompressLz4(ReadOnlySpan<byte> src, Span<byte> dst, out int compressedBytes)
+        {
+            compressedBytes = 0;
+            if (!IsAvailable || src.IsEmpty || dst.IsEmpty) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            nuint outBytes = 0;
+            fixed (byte* pSrc = src)
+            fixed (byte* pDst = dst)
+            {
+                if (_lz4Compress(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, &outBytes) == 0)
+                {
+                    compressedBytes = (int)outBytes;
                     return true;
                 }
             }
@@ -227,6 +282,80 @@ namespace Ryujinx.Common
                     return true;
                 }
             }
+            return false;
+        }
+
+        public static bool TryNsoParseHeader(ReadOnlySpan<byte> header, out NsoHeaderInfo info)
+        {
+            info = default;
+            if (!IsAvailable || header.Length < 0x100) return false;
+            fixed (byte* pHdr = header)
+            fixed (NsoHeaderInfo* pInfo = &info)
+            {
+                return _nsoParseHeader(pHdr, (nuint)header.Length, pInfo) == 0;
+            }
+        }
+
+        public static bool TryNsoLoad(ReadOnlySpan<byte> rawNso, Span<byte> dstProgram, out NsoHeaderInfo info)
+        {
+            info = default;
+            if (!IsAvailable || rawNso.Length < 0x100 || dstProgram.IsEmpty) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pRaw = rawNso)
+            fixed (byte* pDst = dstProgram)
+            fixed (NsoHeaderInfo* pInfo = &info)
+            {
+                if (_nsoLoad(pRaw, (nuint)rawNso.Length, pDst, (nuint)dstProgram.Length, pInfo) == 0)
+                {
+                    return true;
+                }
+            }
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordFallback(_runtimeId);
+            return false;
+        }
+
+        public static bool TryNsoScanRoInfo(ReadOnlySpan<byte> ro, out string formattedInfo)
+        {
+            formattedInfo = null;
+            if (!IsAvailable) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            byte useCrlf = Environment.NewLine == "\r\n" ? (byte)1 : (byte)0;
+
+            byte[] buf = ArrayPool<byte>.Shared.Rent(8192);
+            try
+            {
+                nuint outLen = 0;
+                int rc;
+                fixed (byte* pRo = ro)
+                fixed (byte* pBuf = buf)
+                {
+                    rc = _nsoScanRoInfo(pRo, (nuint)ro.Length, useCrlf, pBuf, (nuint)buf.Length, &outLen);
+                }
+
+                if (rc == -2 && outLen > 0 && outLen <= (nuint)(1024 * 1024))
+                {
+                    int needed = (int)outLen;
+                    ArrayPool<byte>.Shared.Return(buf);
+                    buf = ArrayPool<byte>.Shared.Rent(needed);
+                    fixed (byte* pRo = ro)
+                    fixed (byte* pBuf = buf)
+                    {
+                        rc = _nsoScanRoInfo(pRo, (nuint)ro.Length, useCrlf, pBuf, (nuint)buf.Length, &outLen);
+                    }
+                }
+
+                if (rc == 0)
+                {
+                    formattedInfo = Encoding.UTF8.GetString(buf, 0, (int)outLen);
+                    return true;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buf);
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordFallback(_runtimeId);
             return false;
         }
     }

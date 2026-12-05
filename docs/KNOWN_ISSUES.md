@@ -1,6 +1,6 @@
 # Known Issues
 
-Last reviewed: 2026-12-04.
+Last reviewed: 2026-12-05.
 
 This page lists what is still wrong or unfinished, followed by the issues
 fixed before the first public release (so reviewers know what changed and
@@ -29,7 +29,7 @@ the PR title.
 
 - **`ryu-shader-transpiler` (not live-wired, `DefaultOptimal = false`)**: Output is still an incomplete SPIR-V prototype; it is benchmarked in `RyurustBench` only and never wired into Ryubing's live Vulkan shader pipeline.
 - **8 wired crates disabled in `RYURUST_MODE=optimal` (`DefaultOptimal = false`)**:
-  - Measured slower or parity-neutral in `.NET 10` microbenchmarks (`RyurustBench`): `ryu-texture-matcher` (0.359x), `ryu-audio-mixer` (0.255x), `ryu-audio-fx` (1.012x), `ryu-tegra-mme` (0.398x), `ryu-vulkan-descriptors` (0.969x), `ryu-host1x-syncpoint` (0.255x), `ryu-kernel-sync` (0.769x).
+  - Measured slower or parity-neutral in `.NET 10` microbenchmarks (`RyurustBench`): `ryu-texture-matcher` (0.359x), `ryu-audio-mixer` (0.23x on steady-state `.NET 10` Tier-1 JIT for both `MixRamp 240` and `MixRampGrouped 16ch x 240`), `ryu-audio-fx` (1.012x), `ryu-tegra-mme` (0.398x), `ryu-vulkan-descriptors` (0.969x), `ryu-host1x-syncpoint` (0.255x), `ryu-kernel-sync` (0.769x).
   - Measured regressive in real-game OpenGL ablations: `ryu-gal-queue` (`CircularSpanPool`, 1.085x microbench, improved `avgFps` and `1% Low` across all 3 runs when disabled via `RYURUST_DISABLE=ryu_gal_queue`).
   - Partial call-site gating inside active crates: `ryu-audio-resampler` stays active for ADPCM (`2.238x`) and gates `Resample` to `>= 2048` samples (since 240-sample resample measured `0.698x`); `ryu-maxwell-state` wires `PipelineUid.Equals` (`15.405x`) while keeping `GetHashCode` in C# (`0.991x` in Rust).
 
@@ -41,6 +41,7 @@ the PR title.
 - **Per-title stability notes (verified across headless runs)**: Under headless OpenGL, *SLDENODY* segfaulted during OpenGL initialization in both `RYURUST_MODE=off` and `RYURUST_MODE=optimal`, and *Another Eden Begins* hit `GpuSyncpointTimeout` / `JitCacheExhaustion` (~5.7–5.9 FPS). Under Vulkan (`TextureStorage.cs` fix applied), *Super Mario Party*, *Super Mario Bros Jambore*, and *Zelda: Tears of the Kingdom* completed Warm (25 s Switch VSync & 15 s Unbounded) and Cold runs with zero crashes, zero teardown segfaults, and zero native fallbacks (`fallbacks=0`).
 - **TOTK large multi-layer ASTC decode & texture-recompression mitigation (`v0.2.0-rc.2` -> `v0.2.0-rc.3`)**: TOTK's `1024x1024x1 blk=8x8 lvl=11 lay=121` texture (`676.8 MiB` decoded RGBA8) still runs on native ASTC decode (`829.66 ms`) when `--enable-texture-recompression` is disabled, while enabling `--enable-texture-recompression` now uses Stage 4 fused `ryu_astc_transcode_bc7` without allocating intermediate full-image RGBA8 LOH buffers (`-10.81%` MAX_RSS / `-683 MiB` and `-75.41%` p99 frame time vs `v0.2.0-rc.2+Stage3`).
 - **.NET 10 compression codecs excluded (Stage 2 L1 rejection)**: Pure-Rust Brotli decompression (`0.03x–0.04x` vs `libbrotlidec`) and `libdeflater` level-1 compression (`0.57x` vs `zlib-ng`) are slower than `.NET 10`'s native compression libraries; only `ryu-storage-fs` Deflate block decompression (`ryu_storage_deflate_decompress_block`) stays active.
+- **Wave 2 multi-surface & NSO loader upgrades (`v0.2.0-rc.4`)**: `ryu-texture-bcn` now supports full multi-mip/multi-layer/3D parallel surface decode (`ryu_bcn_decode_surface`, exact parity including signed and cropped `BC6H`), `ryu-tegra-swizzle` batches multi-mip/layer/`gobX` block-linear conversions (`ryu_swizzle_surface_bl_to_linear` / `_linear_to_bl`), and `ryu-storage-fs` accelerates NSO0 boot loading (`ryu_storage_nso_load` with hardware SHA-NI + Rayon + zero-LOH `.rodata` info scan).
 
 ### Code-quality debt
 

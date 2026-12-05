@@ -2,6 +2,7 @@ using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace Ryujinx.Graphics.Texture
 {
@@ -19,6 +20,26 @@ namespace Ryujinx.Graphics.Texture
         private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _blToPitchPar;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _pitchToBl;
         private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _pitchToBlPar;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, RyuSwizzleSurfaceDesc*, nuint*, nuint, int> _surfaceBlToLinear;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, RyuSwizzleSurfaceDesc*, nuint*, nuint, int> _surfaceLinearToBl;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RyuSwizzleSurfaceDesc
+        {
+            public int Width;
+            public int Height;
+            public int Depth;
+            public int SliceDepth;
+            public int Levels;
+            public int Layers;
+            public int BlockWidth;
+            public int BlockHeight;
+            public int BytesPerPixel;
+            public int GobBlocksInY;
+            public int GobBlocksInZ;
+            public int GobBlocksInX;
+            public nuint LayerSize;
+        }
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -44,6 +65,8 @@ namespace Ryujinx.Graphics.Texture
                     _blToPitchPar = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_swizzle_block_linear_to_pitch_parallel");
                     _pitchToBl = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_swizzle_pitch_to_block_linear");
                     _pitchToBlPar = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_swizzle_pitch_to_block_linear_parallel");
+                    _surfaceBlToLinear = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, RyuSwizzleSurfaceDesc*, nuint*, nuint, int>)GetExportPtr(handle, "ryu_swizzle_surface_bl_to_linear");
+                    _surfaceLinearToBl = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, RyuSwizzleSurfaceDesc*, nuint*, nuint, int>)GetExportPtr(handle, "ryu_swizzle_surface_linear_to_bl");
 
                     if (_version != null)
                     {
@@ -56,6 +79,8 @@ namespace Ryujinx.Graphics.Texture
                         && _blToPitchPar != null
                         && _pitchToBl != null
                         && _pitchToBlPar != null
+                        && _surfaceBlToLinear != null
+                        && _surfaceLinearToBl != null
                         && version >= 0x00010000;
                 }
             }
@@ -136,6 +161,104 @@ namespace Ryujinx.Graphics.Texture
                     ? _pitchToBlPar(pDst, (nuint)dst.Length, pSrc, (nuint)src.Length, width, height, stride, bytesPerPixel, gobBlocksInY)
                     : _pitchToBl(pDst, (nuint)dst.Length, pSrc, (nuint)src.Length, width, height, stride, bytesPerPixel, gobBlocksInY);
                 return status == 0;
+            }
+        }
+
+        public static bool TrySurfaceBlockLinearToLinear(
+            Span<byte> dst,
+            ReadOnlySpan<byte> src,
+            int width,
+            int height,
+            int depth,
+            int sliceDepth,
+            int levels,
+            int layers,
+            int blockWidth,
+            int blockHeight,
+            int bytesPerPixel,
+            int gobBlocksInY,
+            int gobBlocksInZ,
+            int gobBlocksInX,
+            int layerSize,
+            ReadOnlySpan<nuint> mipOffsets)
+        {
+            if (!IsAvailable || bytesPerPixel == 12 || levels <= 0 || mipOffsets.Length < levels || dst.IsEmpty || src.IsEmpty || layerSize < 0)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            RyuSwizzleSurfaceDesc desc = new()
+            {
+                Width = width,
+                Height = height,
+                Depth = depth,
+                SliceDepth = sliceDepth,
+                Levels = levels,
+                Layers = layers,
+                BlockWidth = blockWidth,
+                BlockHeight = blockHeight,
+                BytesPerPixel = bytesPerPixel,
+                GobBlocksInY = gobBlocksInY,
+                GobBlocksInZ = gobBlocksInZ,
+                GobBlocksInX = gobBlocksInX,
+                LayerSize = (nuint)layerSize,
+            };
+
+            fixed (byte* pDst = dst)
+            fixed (byte* pSrc = src)
+            fixed (nuint* pMips = mipOffsets)
+            {
+                return _surfaceBlToLinear(pDst, (nuint)dst.Length, pSrc, (nuint)src.Length, &desc, pMips, (nuint)levels) == 0;
+            }
+        }
+
+        public static bool TrySurfaceLinearToBlockLinear(
+            Span<byte> dst,
+            ReadOnlySpan<byte> src,
+            int width,
+            int height,
+            int depth,
+            int sliceDepth,
+            int levels,
+            int layers,
+            int blockWidth,
+            int blockHeight,
+            int bytesPerPixel,
+            int gobBlocksInY,
+            int gobBlocksInZ,
+            int gobBlocksInX,
+            int layerSize,
+            ReadOnlySpan<nuint> mipOffsets)
+        {
+            if (!IsAvailable || bytesPerPixel == 12 || levels <= 0 || mipOffsets.Length < levels || dst.IsEmpty || src.IsEmpty || layerSize < 0)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            RyuSwizzleSurfaceDesc desc = new()
+            {
+                Width = width,
+                Height = height,
+                Depth = depth,
+                SliceDepth = sliceDepth,
+                Levels = levels,
+                Layers = layers,
+                BlockWidth = blockWidth,
+                BlockHeight = blockHeight,
+                BytesPerPixel = bytesPerPixel,
+                GobBlocksInY = gobBlocksInY,
+                GobBlocksInZ = gobBlocksInZ,
+                GobBlocksInX = gobBlocksInX,
+                LayerSize = (nuint)layerSize,
+            };
+
+            fixed (byte* pDst = dst)
+            fixed (byte* pSrc = src)
+            fixed (nuint* pMips = mipOffsets)
+            {
+                return _surfaceLinearToBl(pDst, (nuint)dst.Length, pSrc, (nuint)src.Length, &desc, pMips, (nuint)levels) == 0;
             }
         }
     }

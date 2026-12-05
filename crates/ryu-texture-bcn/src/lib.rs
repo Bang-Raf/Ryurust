@@ -12,6 +12,7 @@ pub mod bc7_enc;
 pub mod block;
 pub mod etc2;
 pub mod ffi;
+pub mod surface;
 pub mod tables;
 
 pub use bc1::{decode_bc1_block, decode_bc1_surface};

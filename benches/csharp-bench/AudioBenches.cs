@@ -54,40 +54,95 @@ namespace RyurustBench
                 v1[i] = 0.75f - i * 0.02f;
             }
 
+            v0[3] = 0.0f;
+            v1[3] = 0.0f;
+
             var memCs = new Memory<float>(backingCs);
             var memRs = new Memory<float>(backingRs);
             var ctxCs = new CommandList(null, memCs, samples, 48000, bufCount, 0);
             var ctxRs = new CommandList(null, memRs, samples, 48000, bufCount, 0);
 
+            var mrStateCs = new Memory<VoiceState>([new VoiceState()]);
+            var mrStateRs = new Memory<VoiceState>([new VoiceState()]);
+            var mrCs = new MixRampCommand().Initialize(0.2f, 0.8f, 0, 1, 0, mrStateCs, 0);
+            var mrRs = new MixRampCommand().Initialize(0.2f, 0.8f, 0, 1, 0, mrStateRs, 0);
+
+            RyurustRuntime.BypassNative = true;
+            mrCs.Process(ctxCs);
+            RyurustRuntime.BypassNative = false;
+            mrRs.Process(ctxRs);
+            bool parity = FloatsClose(backingCs.AsSpan(samples, samples), backingRs.AsSpan(samples, samples), 0.0f)
+                && FloatsClose(mrStateCs.Span[0].LastSamples.AsSpan()[..1], mrStateRs.Span[0].LastSamples.AsSpan()[..1], 0.0f);
+
+            // Warm Tiered-PGO JIT before counterbalanced ABBA so C#1 does not measure Tier-0 compilation
+            RyurustRuntime.BypassNative = true;
+            BenchRunner.Measure(() => mrCs.Process(ctxCs), 20000);
+            RyurustRuntime.BypassNative = false;
+            BenchRunner.Measure(() => mrRs.Process(ctxRs), 20000);
+
+            RyurustRuntime.BypassNative = true;
+            var (_, cs1) = BenchRunner.Measure(() => mrCs.Process(ctxCs), 20000);
+            RyurustRuntime.BypassNative = false;
+            var (_, rs1) = BenchRunner.Measure(() => mrRs.Process(ctxRs), 20000);
+            var (_, rs2) = BenchRunner.Measure(() => mrRs.Process(ctxRs), 20000);
+            RyurustRuntime.BypassNative = true;
+            var (_, cs2) = BenchRunner.Measure(() => mrCs.Process(ctxCs), 20000);
+            RyurustRuntime.BypassNative = false;
+
+            double csMed = 0.5 * (cs1 + cs2);
+            double rsMed = 0.5 * (rs1 + rs2);
+            double sp = csMed / Math.Max(1.0, rsMed);
+            bool strict1 = Math.Max(rs1, rs2) < Math.Min(cs1, cs2) && sp >= 1.20;
+            results.Add(new(
+                "ryu-audio-mixer",
+                "MixRamp 240 samples",
+                parity,
+                $"{(parity ? "exact" : "mismatch")} C#=[{cs1:F1},{cs2:F1}] Rs=[{rs1:F1},{rs2:F1}] nonOverlap={strict1}",
+                csMed,
+                rsMed,
+                sp,
+                parity && strict1 ? "keep" : "disable"));
+
+            // Grouped MixRamp: 16 channels x 240 samples
+            float[] grpBackCs = MakeAudioFloats(bufCount * samples, 77);
+            float[] grpBackRs = (float[])grpBackCs.Clone();
+            var grpCtxCs = new CommandList(null, new Memory<float>(grpBackCs), samples, 48000, bufCount, 0);
+            var grpCtxRs = new CommandList(null, new Memory<float>(grpBackRs), samples, 48000, bufCount, 0);
             var stateMemCs = new Memory<VoiceState>([new VoiceState()]);
             var stateMemRs = new Memory<VoiceState>([new VoiceState()]);
-            var cmdCs = new MixRampGroupedCommand();
-            var cmdRs = new MixRampGroupedCommand();
-            // Check parity using single MixRampCommand across 240 samples (matches MixRampGrouped formula)
-            float[] rampOutCs = MakeAudioFloats(samples, 5);
-            float[] rampOutRs = (float[])rampOutCs.Clone();
-            float[] rampIn = MakeAudioFloats(samples, 6);
-            var mrState = new Memory<VoiceState>([new VoiceState()]);
-            var mr = new MixRampCommand().Initialize(0.2f, 0.8f, 0, 1, 0, mrState, 0);
-            Array.Copy(rampIn, 0, backingCs, 0, samples);
-            Array.Copy(rampOutCs, 0, backingCs, samples, samples);
-            Array.Copy(rampIn, 0, backingRs, 0, samples);
-            Array.Copy(rampOutRs, 0, backingRs, samples, samples);
+            var cmdCs = new MixRampGroupedCommand().Initialize((uint)channels, 0, (uint)channels, v0, v1, stateMemCs, 0);
+            var cmdRs = new MixRampGroupedCommand().Initialize((uint)channels, 0, (uint)channels, v0, v1, stateMemRs, 0);
 
             RyurustRuntime.BypassNative = true;
-            mr.Process(ctxCs);
+            cmdCs.Process(grpCtxCs);
             RyurustRuntime.BypassNative = false;
-            mr.Process(ctxRs);
-            bool parity = FloatsClose(backingCs.AsSpan(samples, samples), backingRs.AsSpan(samples, samples));
+            cmdRs.Process(grpCtxRs);
+            bool grpParity = FloatsClose(grpBackCs.AsSpan(channels * samples, channels * samples), grpBackRs.AsSpan(channels * samples, channels * samples), 0.0f)
+                && FloatsClose(stateMemCs.Span[0].LastSamples.AsSpan()[..channels], stateMemRs.Span[0].LastSamples.AsSpan()[..channels], 0.0f);
 
             RyurustRuntime.BypassNative = true;
-            var (_, csNs) = BenchRunner.Measure(() => mr.Process(ctxCs), 20000);
+            var (_, gcs1) = BenchRunner.Measure(() => cmdCs.Process(grpCtxCs), 5000);
             RyurustRuntime.BypassNative = false;
-            var (_, rsNs) = BenchRunner.Measure(() => mr.Process(ctxRs), 20000);
+            var (_, grs1) = BenchRunner.Measure(() => cmdRs.Process(grpCtxRs), 5000);
+            var (_, grs2) = BenchRunner.Measure(() => cmdRs.Process(grpCtxRs), 5000);
+            RyurustRuntime.BypassNative = true;
+            var (_, gcs2) = BenchRunner.Measure(() => cmdCs.Process(grpCtxCs), 5000);
+            RyurustRuntime.BypassNative = false;
 
-            double sp = csNs / Math.Max(1.0, rsNs);
-            results.Add(new("ryu-audio-mixer", "MixRamp 240 samples", parity, parity ? "exact" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
-            BenchRunner.Consume((cmdCs, cmdRs, stateMemCs, stateMemRs));
+            double gCsMed = 0.5 * (gcs1 + gcs2);
+            double gRsMed = 0.5 * (grs1 + grs2);
+            double gSp = gCsMed / Math.Max(1.0, gRsMed);
+            bool strict2 = Math.Max(grs1, grs2) < Math.Min(gcs1, gcs2) && gSp >= 1.20;
+            results.Add(new(
+                "ryu-audio-mixer",
+                "MixRampGrouped 16ch x 240",
+                grpParity,
+                $"{(grpParity ? "exact" : "mismatch")} C#=[{gcs1:F1},{gcs2:F1}] Rs=[{grs1:F1},{grs2:F1}] nonOverlap={strict2}",
+                gCsMed,
+                gRsMed,
+                gSp,
+                grpParity && strict2 ? "keep" : "disable"));
+            BenchRunner.Consume((inIdx, outIdx));
         }
 
         public static void RunAudioDsp(List<BenchCaseResult> results)
