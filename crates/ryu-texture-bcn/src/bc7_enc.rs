@@ -1367,10 +1367,35 @@ fn encode_mode_fast_with_endpoints(
     bw.bits.to_le_bytes()
 }
 
+/// Opaque runtime ISA token proving verified CPU feature support for BC7 encoding.
+#[derive(Clone, Copy)]
+pub struct Bc7Isa {
+    avx2: bool,
+}
+
+impl Bc7Isa {
+    /// Detects runtime CPU ISA support for BC7 tile encoding.
+    #[inline]
+    pub fn detect() -> Self {
+        Self { avx2: has_avx2() }
+    }
+}
+
 /// Encodes one packed `w x h` tile (`1 <= w <= 4`, `1 <= h <= 4`) using `EncodeFast` heuristics.
 #[inline]
 pub fn encode_bc7_tile_fast(tile: &[u32; 16], w: usize, h: usize) -> [u8; 16] {
-    encode_bc7_tile_fast_inner(tile, w, h, has_avx2())
+    encode_bc7_tile_fast_with_isa(tile, w, h, Bc7Isa::detect())
+}
+
+/// Encodes one packed `w x h` tile using a runtime-verified ISA capability token.
+#[inline(always)]
+pub fn encode_bc7_tile_fast_with_isa(
+    tile: &[u32; 16],
+    w: usize,
+    h: usize,
+    isa: Bc7Isa,
+) -> [u8; 16] {
+    encode_bc7_tile_fast_inner(tile, w, h, isa.avx2)
 }
 
 #[inline(always)]

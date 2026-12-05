@@ -3,7 +3,7 @@
 pub mod bc7_enc;
 
 use crate::decoder::decompress_block;
-use bc7_enc::{encode_bc7_tile_fast, query_bc7_encoded_size, Bc7Extent};
+use bc7_enc::{encode_bc7_tile_fast_with_isa, query_bc7_encoded_size, Bc7Extent, Bc7Isa};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +56,7 @@ fn transcode_aligned_strip(
     ay: usize,
     rows_in_strip: usize,
     dims: (usize, usize, usize, usize, usize, usize),
+    isa: Bc7Isa,
 ) -> bool {
     let (astc_bx, bc7_bx, img_w, img_h, bw, bh) = dims;
     let mut all_valid = true;
@@ -87,7 +88,7 @@ fn transcode_aligned_strip(
                         bc7_tile[ty * tw + tx] = astc_tile[src_y * bw + sx * 4 + tx];
                     }
                 }
-                let encoded = encode_bc7_tile_fast(&bc7_tile, tw, th);
+                let encoded = encode_bc7_tile_fast_with_isa(&bc7_tile, tw, th, isa);
                 let dst_off = (sy * bc7_bx + bx) * 16;
                 dst_strip[dst_off..dst_off + 16].copy_from_slice(&encoded);
             }
@@ -102,6 +103,7 @@ fn transcode_unaligned_row(
     dst_row: &mut [u8],
     by: usize,
     dims: (usize, usize, usize, usize, usize, usize),
+    isa: Bc7Isa,
 ) -> bool {
     let (astc_bx, bc7_bx, img_w, img_h, bw, bh) = dims;
     let y0 = by * 4;
@@ -143,7 +145,7 @@ fn transcode_unaligned_row(
                 bc7_tile[ty * tw + tx] = band[ty * img_w + x0 + tx];
             }
         }
-        let encoded = encode_bc7_tile_fast(&bc7_tile, tw, th);
+        let encoded = encode_bc7_tile_fast_with_isa(&bc7_tile, tw, th, isa);
         dst_row[bx * 16..bx * 16 + 16].copy_from_slice(&encoded);
     }
 
@@ -259,6 +261,7 @@ pub fn transcode_astc_to_bc7(
         d = (d >> 1).max(1);
     }
 
+    let isa = Bc7Isa::detect();
     let all_valid = AtomicBool::new(true);
     let run_job = |job: StripKind<'_>| {
         let ok = match job {
@@ -279,6 +282,7 @@ pub fn transcode_astc_to_bc7(
                 ay,
                 rows_in_strip,
                 (astc_bx, bc7_bx, img_w, img_h, bw, bh),
+                isa,
             ),
             StripKind::Unaligned {
                 src_slice,
@@ -295,6 +299,7 @@ pub fn transcode_astc_to_bc7(
                 dst_row,
                 by,
                 (astc_bx, bc7_bx, img_w, img_h, bw, bh),
+                isa,
             ),
         };
         if !ok {

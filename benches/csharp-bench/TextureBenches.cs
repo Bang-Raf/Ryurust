@@ -468,6 +468,31 @@ namespace RyurustBench
             double gsp = gcsMed / Math.Max(1.0, grsMed);
             bool gstrict = Math.Max(grs1, grs2) < Math.Min(gcs1, gcs2) && gsp >= 1.20;
             results.Add(new("ryu-tegra-swizzle", "BL->Linear gobX=2 512x512 RGBA8", gxParity, $"exact C#=[{gcs1:F0},{gcs2:F0}] Rs=[{grs1:F0},{grs2:F0}] nonOverlap={gstrict}", gcsMed, grsMed, gsp, gxParity && gstrict ? "keep" : "fail"));
+
+            // Multi-mip / multi-layer Linear -> BL parity check (512x512x4, levels=5, gobY=2, gobX=2)
+            const int lw = 512, lh = 512, lLevels = 5, lLayers = 4, lbpp = 4, lgy = 2, lgx = 2;
+            var linSizeInfo = SizeCalculator.GetBlockLinearTextureSize(
+                lw, lh, 1, lLevels, lLayers, 1, 1, lbpp, lgy, 1, lgx);
+            int linLen = 0;
+            for (int l = 0; l < lLevels; l++)
+            {
+                int mlw = Math.Max(1, lw >> l);
+                int mlh = Math.Max(1, lh >> l);
+                linLen += BitUtils.AlignUp(mlw * lbpp, LayoutConverter.HostStrideAlignment) * mlh * lLayers;
+            }
+            byte[] linIn = MakeBytes(linLen, 59);
+            byte[] csLin2Bl = new byte[linSizeInfo.TotalSize];
+            byte[] rsLin2Bl = new byte[linSizeInfo.TotalSize];
+
+            RyurustRuntime.BypassNative = true;
+            LayoutConverter.ConvertLinearToBlockLinear(
+                csLin2Bl, lw, lh, 1, 1, lLevels, lLayers, 1, 1, lbpp, lgy, 1, lgx, linSizeInfo, linIn);
+            RyurustRuntime.BypassNative = false;
+            LayoutConverter.ConvertLinearToBlockLinear(
+                rsLin2Bl, lw, lh, 1, 1, lLevels, lLayers, 1, 1, lbpp, lgy, 1, lgx, linSizeInfo, linIn);
+            bool lin2BlParity = csLin2Bl.AsSpan().SequenceEqual(rsLin2Bl);
+
+            results.Add(new("ryu-tegra-swizzle", "Linear->BL Array 512x512x4 mip=5", lin2BlParity, lin2BlParity ? "exact" : "mismatch", 0, 0, 0, lin2BlParity ? "keep" : "fail"));
         }
 
         public static void RunTextureMatcher(List<BenchCaseResult> results)

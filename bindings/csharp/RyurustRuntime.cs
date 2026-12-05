@@ -49,8 +49,15 @@ namespace Ryujinx.Common
         private static readonly long[] _fallbackCounts = new long[MaxLibraries];
         private static int _registeredCount;
 
+        public static int DefaultRayonThreads(int logicalCores) => Math.Clamp(logicalCores / 2, 2, 6);
+
         static RyurustRuntime()
         {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RAYON_NUM_THREADS")))
+            {
+                Environment.SetEnvironmentVariable("RAYON_NUM_THREADS", DefaultRayonThreads(Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture));
+            }
+
             string modeStr = Environment.GetEnvironmentVariable("RYURUST_MODE")?.Trim().ToLowerInvariant();
             Mode = modeStr switch
             {

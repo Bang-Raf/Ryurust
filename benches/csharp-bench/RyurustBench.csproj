@@ -14,6 +14,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\build\ryubing-src\src\ARMeilleure\ARMeilleure.csproj" />
     <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Audio\Ryujinx.Audio.csproj" />
+    <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Audio.Backends.SDL3\Ryujinx.Audio.Backends.SDL3.csproj" />
     <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Common\Ryujinx.Common.csproj" />
     <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.GAL\Ryujinx.Graphics.GAL.csproj" />
     <ProjectReference Include="..\..\build\ryubing-src\src\Ryujinx.Graphics.Gpu\Ryujinx.Graphics.Gpu.csproj" />

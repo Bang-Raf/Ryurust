@@ -63,6 +63,7 @@ namespace RyurustBench
                 ("ryu-motion-fusion", StorageJitCommonBenches.RunMotionFusion),
                 ("ryu-romfs-indexer", StorageJitCommonBenches.RunRomFsIndexer),
                 ("ryu-storage-fs", StorageJitCommonBenches.RunStorageFs),
+                ("ryu-gameplay-fixes", GameplayBugfixBenches.Run),
             };
 
             var results = new List<BenchCaseResult>();
@@ -100,16 +101,73 @@ namespace RyurustBench
 
         private static void RegisterNativeResolver()
         {
-            string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-            string releaseDir = Path.Combine(repoRoot, "target", "release");
-            if (Directory.Exists(releaseDir))
+            string repoRoot = FindRepoRoot(AppContext.BaseDirectory);
+            if (repoRoot == null)
             {
-                string cur = Environment.GetEnvironmentVariable("LD_LIBRARY_PATH") ?? string.Empty;
-                if (!cur.Contains(releaseDir, StringComparison.Ordinal))
+                return;
+            }
+
+            string releaseDir = Path.Combine(repoRoot, "target", "release");
+            if (!Directory.Exists(releaseDir))
+            {
+                return;
+            }
+
+            // Keep AppContext.BaseDirectory/lib synchronized with target/release and purge any
+            // loose top-level native binaries so stale copies never shadow fresh builds.
+            string baseLibDir = Path.Combine(AppContext.BaseDirectory, "lib");
+            Directory.CreateDirectory(baseLibDir);
+
+            string[] patterns = ["libryu_*.so", "ryu_*.dll", "libryu_*.dylib"];
+            foreach (string pattern in patterns)
+            {
+                foreach (string loosePath in Directory.EnumerateFiles(AppContext.BaseDirectory, pattern))
                 {
-                    Environment.SetEnvironmentVariable("LD_LIBRARY_PATH", string.IsNullOrEmpty(cur) ? releaseDir : $"{releaseDir}:{cur}");
+                    try
+                    {
+                        File.Delete(loosePath);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Console.Error.WriteLine($"[WARN] Could not remove stale native library {loosePath}: {ex.Message}");
+                    }
+                }
+
+                foreach (string srcPath in Directory.EnumerateFiles(releaseDir, pattern))
+                {
+                    string dstPath = Path.Combine(baseLibDir, Path.GetFileName(srcPath));
+                    var srcInfo = new FileInfo(srcPath);
+                    var dstInfo = new FileInfo(dstPath);
+                    if (!dstInfo.Exists ||
+                        dstInfo.Length != srcInfo.Length ||
+                        srcInfo.LastWriteTimeUtc > dstInfo.LastWriteTimeUtc)
+                    {
+                        try
+                        {
+                            File.Copy(srcPath, dstPath, overwrite: true);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            Console.Error.WriteLine($"[WARN] Could not refresh native library {dstPath}: {ex.Message}");
+                        }
+                    }
                 }
             }
+        }
+
+        private static string FindRepoRoot(string startDir)
+        {
+            DirectoryInfo dir = new(startDir);
+            while (dir != null)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "Cargo.toml")) &&
+                    Directory.Exists(Path.Combine(dir.FullName, "crates")))
+                {
+                    return dir.FullName;
+                }
+                dir = dir.Parent;
+            }
+            return null;
         }
     }
 }
