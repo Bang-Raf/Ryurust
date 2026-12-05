@@ -54,14 +54,18 @@ play games.
 - .NET SDK matching Ryubing's `global.json` (10.0.301 or a later 10.0 feature
   band). A user-local install works:
   `./dotnet-install.sh --channel 10.0 --install-dir ~/.dotnet`.
-- `git`, `tar`, `xz`, network access to `git.ryujinx.app` and NuGet.
+- `git`, `tar`, `xz`, `python3` (for `scripts/check-exports.py` and test staging),
+  network access to `git.ryujinx.app` and NuGet.
+- [`oras`](https://oras.land) CLI (in `PATH` or `~/.local/bin/oras`) for
+  pulling and verifying GHCR release artifacts in Step 6.
 
 ## Steps
 
-1. Make sure `main` is green: fmt, clippy, tests, `cargo bench -- --test`.
+1. Make sure `main` is green: run the full non-regression gate (`scripts/verify-quality-gate.sh`, which checks `fmt`, `clippy`, `cargo test --workspace`, `cargo bench -- --test`, pristine `ryurust-integration.patch` application, `bindings/csharp` byte-sync, `check-exports.py`, and `.NET 10` `RyurustBench` parity + active speedup > `1.0x`), plus `scripts/compare-against-stable.sh <candidate> <rom> --baseline 0.2.0` when promoting from `pre-release` to stable.
 2. Bump `version` in the crates you changed, and update
    `docs/KNOWN_ISSUES.md` and `docs/BENCHMARKS.md` if needed.
-3. Build the package:
+3. Build the release archive (or pass `--build` to `setup-local-testing.sh` in
+   Step 4 to build and stage in one step):
 
    ```bash
    export PATH="$HOME/.dotnet:$PATH"
@@ -70,15 +74,24 @@ play games.
 
    Output: `dist/ryurust-0.1.0-ryubing-1.3.352-linux_x64.tar.xz` and its
    `.sha256`.
-4. Smoke-test the package in a clean directory:
-   - `sha256sum -c` the checksum file and extract the archive.
-   - `mkdir portable` next to the executable (keeps the test out of your real
-     config), run `./Ryujinx.sh`, and check the log in `portable/Logs/` shows
-     the `<ryubing>-ryurust.<version>` version string and no errors.
-   - Check every export the C# wrappers look up is present:
-     `nm -D --defined-only lib/libryu_<name>.so`.
+4. Stage and smoke-test the **local pre-release** package in the isolated
+   `../testing/pre-release/<version>/` lane (never overlapping with an already
+   tagged/published release; add `--build` if you skipped Step 3):
+
+   ```bash
+   export PATH="$HOME/.local/bin:$HOME/.dotnet:$PATH"
+   scripts/setup-local-testing.sh 0.1.0
+   ```
+
+   `setup-local-testing.sh` builds if needed via `package-linux.sh`, verifies
+   `.sha256`, rejects any version that already exists as a `v<version>` git tag
+   or GHCR OCI package, extracts into `../testing/pre-release/<version>/`, and
+   checks all active FFI exports.
+   - To keep emulator files isolated during smoke tests, either create
+     `portable/` next to `Ryujinx.sh` (and remove it afterward) or launch
+     `./Ryujinx.sh --root-data-dir <temp-dir>`, then check `Logs/` shows
+     `<ryubing>-ryurust.<version>` with no errors.
    - Load a game with your own keys and firmware and play for a few minutes.
-   - Delete `portable/` before doing anything else with that directory.
 5. Tag and publish:
 
    ```bash
@@ -101,6 +114,17 @@ play games.
    Publishing the release also triggers
    [`windows.yml`](../.github/workflows/windows.yml), which builds the
    Windows package and attaches it to the release.
+6. Verify the **post-release** artifact directly from GHCR in the isolated
+   `../testing/post-release/<version>/` lane once `publish-package.yml` is green:
+
+   ```bash
+   scripts/setup-post-release-testing.sh 0.1.0
+   ```
+
+   This runs `oras pull ghcr.io/bang-raf/ryurust:<version>`, verifies both
+   `.sha256` and the OCI `application/x-xz` layer digest via
+   `oras manifest fetch`, extracts into `../testing/post-release/<version>/`,
+   and runs `check-exports.py`.
 
 ## Windows package
 
@@ -142,6 +166,6 @@ gh run download <run-id> -n ryurust-win_x64
 1. Rebase the integration branch onto the new upstream tag and resolve
    conflicts.
 2. Regenerate the patch:
-   `git diff --full-index <new-base> HEAD -- src > integration/ryubing/ryurust-integration.patch`.
+   `git -C build/ryubing-src add -N Directory.Build.props distribution src && git -C build/ryubing-src diff -- Directory.Build.props distribution src > integration/ryubing/ryurust-integration.patch`.
 3. Update `integration/ryubing/BASE`.
 4. Build and smoke-test as above.

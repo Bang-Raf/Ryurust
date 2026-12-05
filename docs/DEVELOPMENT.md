@@ -93,9 +93,20 @@ same way, never in `Cargo.toml`.
   dimensions, unmapped addresses.
 
 ```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p ryu-texture-bcn          # one crate
 cargo test --workspace -- --nocapture  # everything, with output
+scripts/verify-quality-gate.sh         # full non-regression gate (Rust + patch + C# parity)
 ```
+
+For post-`v0.2.0` headless emulator A/B validation against the immutable GHCR stable build (`testing/post-release/0.2.0/`), stage your local build in `testing/pre-release/<candidate>/` and run:
+
+```bash
+scripts/compare-against-stable.sh <candidate> <path-to-rom> --baseline 0.2.0 --frames 120
+```
+
+Look at [`AGENTS.md`](../AGENTS.md) for the non-regression engineering rules enforced after `v0.2.0`.
 
 ## Benchmarking
 

@@ -74,13 +74,14 @@ docs(readme): update benchmark table
 
 ## 5. Check before you push
 
-All of these must pass; CI runs the same commands.
+All of these must pass; CI runs [`scripts/verify-quality-gate.sh --ci`](scripts/verify-quality-gate.sh), which checks these plus the Ryubing integration patch, C# bindings sync, FFI exports, and `.NET 10` `RyurustBench` parity.
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo bench -p ryurust-bench -- --test      # every benchmark compiles and runs once
+scripts/verify-quality-gate.sh              # full local non-regression gate
 ```
 
 For changes to code on a hot path, also run the relevant benchmark before and
