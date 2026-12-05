@@ -1,4 +1,4 @@
-use crate::page_table::Radix48PageTable;
+use crate::page_table::{Radix48PageTable, RyuContiguousRun};
 use std::slice;
 
 pub const RYU_PAGETABLE_OK: i32 = 0;
@@ -110,6 +110,59 @@ pub unsafe extern "C" fn ryu_pagetable_read_batch(
     RYU_PAGETABLE_OK
 }
 
+/// # Safety
+/// `pt` must be null or a live handle with no concurrent mutating call.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_pagetable_is_range_nonzero(
+    pt: *const Radix48PageTable,
+    start_va: u64,
+    page_count: u64,
+) -> bool {
+    if pt.is_null() {
+        return page_count == 0;
+    }
+    (*pt).is_range_nonzero(start_va, page_count)
+}
+
+/// # Safety
+/// `pt` must be null or a live handle with no concurrent mutating call.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_pagetable_is_contiguous(
+    pt: *const Radix48PageTable,
+    start_va: u64,
+    page_count: u64,
+) -> bool {
+    if pt.is_null() {
+        return page_count <= 1;
+    }
+    (*pt).is_contiguous(start_va, page_count)
+}
+
+/// Coalesces `page_count` consecutive pages starting at `start_va` into contiguous
+/// `(start_value, size)` runs, writing up to `out_cap` entries and returning total run count.
+///
+/// # Safety
+/// `pt` must be a live handle with no concurrent mutating call. When `out_cap > 0`,
+/// `out_runs` must be valid for writes of `out_cap` `RyuContiguousRun` elements.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_pagetable_coalesce_runs(
+    pt: *const Radix48PageTable,
+    start_va: u64,
+    page_count: u64,
+    out_runs: *mut RyuContiguousRun,
+    out_cap: usize,
+) -> usize {
+    if pt.is_null() {
+        return 0;
+    }
+    let out_slice = if out_runs.is_null() || out_cap == 0 {
+        &mut []
+    } else {
+        slice::from_raw_parts_mut(out_runs, out_cap)
+    };
+    (*pt).coalesce_runs(start_va, page_count, out_slice)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +198,105 @@ mod tests {
                 ryu_pagetable_read_batch(pt, vas.as_ptr(), 2, ptr::null_mut()),
                 RYU_PAGETABLE_ERR_NULL_PTR
             );
+            ryu_pagetable_destroy(pt);
+        }
+    }
+
+    #[test]
+    fn range_queries_and_coalesce_runs_match_semantics() {
+        unsafe {
+            let pt = ryu_pagetable_create();
+            assert!(ryu_pagetable_is_range_nonzero(pt, 0x1000, 0));
+            assert!(!ryu_pagetable_is_range_nonzero(pt, 0x1000, 1));
+            assert!(ryu_pagetable_is_contiguous(pt, 0x1000, 0));
+            assert!(ryu_pagetable_is_contiguous(pt, 0x1000, 1));
+            assert!(!ryu_pagetable_is_contiguous(pt, 0x1000, 2));
+
+            // Map contiguous 514 pages crossing an L3 boundary (512 entries per L3 node).
+            let base_va = 510 * 4096u64;
+            let base_pa = 0x1_0000_0000u64;
+            ryu_pagetable_map_range(pt, base_va, 514 * 4096, base_pa);
+            assert!(ryu_pagetable_is_range_nonzero(pt, base_va, 514));
+            assert!(ryu_pagetable_is_contiguous(pt, base_va, 514));
+
+            let mut runs = [RyuContiguousRun {
+                start_value: 0,
+                size: 0,
+            }; 8];
+            let count =
+                ryu_pagetable_coalesce_runs(pt, base_va, 514, runs.as_mut_ptr(), runs.len());
+            assert_eq!(count, 1);
+            assert_eq!(
+                runs[0],
+                RyuContiguousRun {
+                    start_value: base_pa,
+                    size: 514 * 4096
+                }
+            );
+
+            // Punch a discontiguous mapping in the middle (page index 512).
+            ryu_pagetable_map(pt, 512 * 4096, 0x2_0000_0000);
+            assert!(ryu_pagetable_is_range_nonzero(pt, base_va, 514));
+            assert!(!ryu_pagetable_is_contiguous(pt, base_va, 514));
+
+            let count2 =
+                ryu_pagetable_coalesce_runs(pt, base_va, 514, runs.as_mut_ptr(), runs.len());
+            assert_eq!(count2, 3);
+            assert_eq!(
+                runs[0],
+                RyuContiguousRun {
+                    start_value: base_pa,
+                    size: 2 * 4096
+                }
+            );
+            assert_eq!(
+                runs[1],
+                RyuContiguousRun {
+                    start_value: 0x2_0000_0000,
+                    size: 4096
+                }
+            );
+            assert_eq!(
+                runs[2],
+                RyuContiguousRun {
+                    start_value: base_pa + 3 * 4096,
+                    size: 511 * 4096
+                }
+            );
+
+            // Truncated output capacity still returns total run count.
+            let count_trunc = ryu_pagetable_coalesce_runs(pt, base_va, 514, runs.as_mut_ptr(), 1);
+            assert_eq!(count_trunc, 3);
+
+            // Unmap one page: is_range_nonzero returns false, unmapped slots stay separate.
+            ryu_pagetable_unmap(pt, 512 * 4096);
+            assert!(!ryu_pagetable_is_range_nonzero(pt, base_va, 514));
+            let count3 =
+                ryu_pagetable_coalesce_runs(pt, 511 * 4096, 3, runs.as_mut_ptr(), runs.len());
+            assert_eq!(count3, 3);
+            assert_eq!(
+                runs[1],
+                RyuContiguousRun {
+                    start_value: 0,
+                    size: 4096
+                }
+            );
+
+            // Zero physical address at start of contiguous run.
+            ryu_pagetable_map_range(pt, 0x8000_0000, 3 * 4096, 0);
+            assert!(!ryu_pagetable_is_range_nonzero(pt, 0x8000_0000, 3));
+            assert!(ryu_pagetable_is_contiguous(pt, 0x8000_0000, 3));
+            let count4 =
+                ryu_pagetable_coalesce_runs(pt, 0x8000_0000, 3, runs.as_mut_ptr(), runs.len());
+            assert_eq!(count4, 1);
+            assert_eq!(
+                runs[0],
+                RyuContiguousRun {
+                    start_value: 0,
+                    size: 3 * 4096
+                }
+            );
+
             ryu_pagetable_destroy(pt);
         }
     }

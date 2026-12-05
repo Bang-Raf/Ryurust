@@ -6,9 +6,11 @@ using Ryujinx.HLE.HOS.Ipc;
 using Ryujinx.HLE.HOS.Kernel.Threading;
 using Ryujinx.HLE.HOS.Services.SurfaceFlinger;
 using Ryujinx.Memory;
+using Ryujinx.Memory.Range;
 using Ryujinx.Memory.Tracking;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace RyurustBench
@@ -122,6 +124,100 @@ namespace RyurustBench
 
             double sp = csNs / Math.Max(1.0, rsNs);
             results.Add(new("ryu-memory-pagetable", "Read 256 VAs", parity, parity ? "exact" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
+
+            // ABBA end-to-end AddressSpaceManager test: 16 MiB (4096 pages) in 8 physical chunks.
+            const ulong totalSize = 16UL * 1024 * 1024;
+            const ulong chunkSize = 2UL * 1024 * 1024;
+            using var backing = new MemoryBlock(totalSize + 64 * 4096);
+            RyurustRuntime.BypassNative = true;
+            var csAs = new AddressSpaceManager(backing, 1UL << 36);
+            RyurustRuntime.BypassNative = false;
+            var rsAs = new AddressSpaceManager(backing, 1UL << 36);
+
+            void MapChunked(AddressSpaceManager mgr)
+            {
+                for (ulong c = 0; c < 8; c++)
+                {
+                    ulong va = 0x2000_0000UL + c * chunkSize;
+                    // Interleave physical offsets to force 8 non-contiguous runs.
+                    ulong pa = ((7 - c) * chunkSize) + c * 4096;
+                    mgr.Map(va, pa, chunkSize, MemoryMapFlags.None);
+                }
+            }
+
+            MapChunked(csAs);
+            MapChunked(rsAs);
+
+            var csRegions = csAs.GetHostRegions(0x2000_0000UL, totalSize).ToArray();
+            var rsRegions = rsAs.GetHostRegions(0x2000_0000UL, totalSize).ToArray();
+            bool rangeParity = csAs.IsRangeMapped(0x2000_0000UL, totalSize) == rsAs.IsRangeMapped(0x2000_0000UL, totalSize)
+                && csRegions.Length == 8
+                && csRegions.Length == rsRegions.Length;
+            for (int r = 0; r < Math.Min(csRegions.Length, rsRegions.Length); r++)
+            {
+                if (csRegions[r].Address != rsRegions[r].Address || csRegions[r].Size != rsRegions[r].Size)
+                {
+                    rangeParity = false;
+                }
+            }
+
+            // Unmap 1 page to verify hole detection matches.
+            csAs.Unmap(0x2000_0000UL + 4096 * 123, 4096);
+            rsAs.Unmap(0x2000_0000UL + 4096 * 123, 4096);
+            if (csAs.IsRangeMapped(0x2000_0000UL, totalSize) || rsAs.IsRangeMapped(0x2000_0000UL, totalSize))
+            {
+                rangeParity = false;
+            }
+            csAs.Unmap(0x2000_0000UL, totalSize);
+            rsAs.Unmap(0x2000_0000UL, totalSize);
+
+            MapChunked(csAs);
+            MapChunked(rsAs);
+
+            static double Median(double a, double b) => 0.5 * (a + b);
+            static void RecordAbba(List<BenchCaseResult> list, string name, bool ok, Action csAct, Action rsAct)
+            {
+                // Pre-promote both C# and Rust delegates to Tier-1 JIT before A1/B1/B2/A2 timing.
+                for (int w = 0; w < 500; w++)
+                {
+                    csAct();
+                    rsAct();
+                }
+
+                // ABBA: C#1 -> Rust1 -> Rust2 -> C#2
+                var (_, cs1) = BenchRunner.Measure(csAct, 150);
+                var (_, rs1) = BenchRunner.Measure(rsAct, 150);
+                var (_, rs2) = BenchRunner.Measure(rsAct, 150);
+                var (_, cs2) = BenchRunner.Measure(csAct, 150);
+                double csMed = Median(cs1, cs2);
+                double rsMed = Median(rs1, rs2);
+                double ratio = csMed / Math.Max(1.0, rsMed);
+                bool strict = Math.Max(rs1, rs2) < Math.Min(cs1, cs2) && ratio >= 1.20;
+                string detail = $"ABBA C#=[{cs1:F0},{cs2:F0}] Rs=[{rs1:F0},{rs2:F0}] nonOverlap={strict}";
+                list.Add(new("ryu-memory-pagetable", name, ok, detail, csMed, rsMed, ratio, strict ? "keep" : "fail"));
+            }
+
+            RecordAbba(results, "Map+Unmap 16MiB", rangeParity,
+                () => { csAs.Map(0x4000_0000UL, 0, totalSize, MemoryMapFlags.None); csAs.Unmap(0x4000_0000UL, totalSize); },
+                () => { rsAs.Map(0x4000_0000UL, 0, totalSize, MemoryMapFlags.None); rsAs.Unmap(0x4000_0000UL, totalSize); });
+
+            RecordAbba(results, "IsRangeMapped 16MiB", rangeParity,
+                () => BenchRunner.Consume(csAs.IsRangeMapped(0x2000_0000UL, totalSize) ? 1UL : 0UL),
+                () => BenchRunner.Consume(rsAs.IsRangeMapped(0x2000_0000UL, totalSize) ? 1UL : 0UL));
+
+            RecordAbba(results, "CoalesceRegions 16MiB", rangeParity,
+                () =>
+                {
+                    ulong sum = 0;
+                    foreach (var reg in csAs.GetHostRegions(0x2000_0000UL, totalSize)) sum += reg.Size;
+                    BenchRunner.Consume(sum);
+                },
+                () =>
+                {
+                    ulong sum = 0;
+                    foreach (var reg in rsAs.GetHostRegions(0x2000_0000UL, totalSize)) sum += reg.Size;
+                    BenchRunner.Consume(sum);
+                });
         }
 
         public static void RunMemoryTracking(List<BenchCaseResult> results)

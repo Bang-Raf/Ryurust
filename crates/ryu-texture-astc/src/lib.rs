@@ -1,3 +1,4 @@
+pub mod bc7_transcode;
 pub mod bitstream;
 pub mod decoder;
 pub mod encodings_data;

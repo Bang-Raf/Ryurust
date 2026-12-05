@@ -2,9 +2,17 @@ using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace Ryujinx.Memory
 {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RyuContiguousRun
+    {
+        public ulong StartValue;
+        public ulong Size;
+    }
+
     public static unsafe class NativeMemoryPageTable
     {
         private const string LibraryName = "ryu_memory_pagetable";
@@ -19,6 +27,9 @@ namespace Ryujinx.Memory
         private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, ulong, void> _mapRange;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void> _unmapRange;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong*, nuint, ulong*, int> _readBatch;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, byte> _isRangeNonZero;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, byte> _isContiguous;
+        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, RyuContiguousRun*, nuint, nuint> _coalesceRuns;
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -47,6 +58,9 @@ namespace Ryujinx.Memory
                     _mapRange = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, ulong, void>)GetExportPtr(handle, "ryu_pagetable_map_range");
                     _unmapRange = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void>)GetExportPtr(handle, "ryu_pagetable_unmap_range");
                     _readBatch = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong*, nuint, ulong*, int>)GetExportPtr(handle, "ryu_pagetable_read_batch");
+                    _isRangeNonZero = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, byte>)GetExportPtr(handle, "ryu_pagetable_is_range_nonzero");
+                    _isContiguous = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, byte>)GetExportPtr(handle, "ryu_pagetable_is_contiguous");
+                    _coalesceRuns = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, RyuContiguousRun*, nuint, nuint>)GetExportPtr(handle, "ryu_pagetable_coalesce_runs");
 
                     if (_version != null)
                     {
@@ -62,6 +76,9 @@ namespace Ryujinx.Memory
                         && _mapRange != null
                         && _unmapRange != null
                         && _readBatch != null
+                        && _isRangeNonZero != null
+                        && _isContiguous != null
+                        && _coalesceRuns != null
                         && version >= 0x00010000;
                 }
             }
@@ -93,9 +110,44 @@ namespace Ryujinx.Memory
             _map(pt, va, value);
         }
 
-        public static void Unmap(IntPtr pt, ulong va) => _unmap(pt, va);
-        public static void MapRange(IntPtr pt, ulong va, ulong size, ulong hostPtrBase) => _mapRange(pt, va, size, hostPtrBase);
-        public static void UnmapRange(IntPtr pt, ulong va, ulong size) => _unmapRange(pt, va, size);
+        public static void Unmap(IntPtr pt, ulong va)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            _unmap(pt, va);
+        }
+
+        public static void MapRange(IntPtr pt, ulong va, ulong size, ulong hostPtrBase)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            _mapRange(pt, va, size, hostPtrBase);
+        }
+
+        public static void UnmapRange(IntPtr pt, ulong va, ulong size)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            _unmapRange(pt, va, size);
+        }
+
+        public static bool IsRangeNonZero(IntPtr pt, ulong startVa, ulong pageCount)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            return _isRangeNonZero(pt, startVa, pageCount) != 0;
+        }
+
+        public static bool IsContiguous(IntPtr pt, ulong startVa, ulong pageCount)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            return _isContiguous(pt, startVa, pageCount) != 0;
+        }
+
+        public static int CoalesceRuns(IntPtr pt, ulong startVa, ulong pageCount, Span<RyuContiguousRun> outRuns)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (RyuContiguousRun* pOut = outRuns)
+            {
+                return (int)_coalesceRuns(pt, startVa, pageCount, pOut, (nuint)outRuns.Length);
+            }
+        }
 
         public static bool ReadBatch(IntPtr pt, ReadOnlySpan<ulong> vas, Span<ulong> outValues)
         {

@@ -28,6 +28,10 @@ namespace Ryujinx.Graphics.Texture
         private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, nuint, nuint, int, int> _bc6hParallel;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, nuint, nuint, int, int> _bc6hCompat;
         private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, nuint, nuint, int> _bc7Parallel;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _etc2Rgb;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _etc2Pta;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _etc2Rgba;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int> _encodeBc7;
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -63,6 +67,10 @@ namespace Ryujinx.Graphics.Texture
                     _bc6hParallel = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, nuint, nuint, int, int>)GetExportPtr(handle, "ryu_texture_decode_bc6h_parallel");
                     _bc6hCompat = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, nuint, nuint, int, int>)GetExportPtr(handle, "ryu_texture_decode_bc6h_compat");
                     _bc7Parallel = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, nuint, nuint, int>)GetExportPtr(handle, "ryu_texture_decode_bc7_parallel");
+                    _etc2Rgb = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_bcn_decode_etc2_rgb");
+                    _etc2Pta = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_bcn_decode_etc2_pta");
+                    _etc2Rgba = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_bcn_decode_etc2_rgba");
+                    _encodeBc7 = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_bcn_encode_bc7");
 
                     if (_version != null)
                     {
@@ -85,6 +93,10 @@ namespace Ryujinx.Graphics.Texture
                         && _bc6hParallel != null
                         && _bc6hCompat != null
                         && _bc7Parallel != null
+                        && _etc2Rgb != null
+                        && _etc2Pta != null
+                        && _etc2Rgba != null
+                        && _encodeBc7 != null
                         && version >= 0x00010000;
                 }
             }
@@ -185,6 +197,50 @@ namespace Ryujinx.Graphics.Texture
                 return (BlockCount(width, height) >= ParallelMinBlocks
                     ? _bc7Parallel(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, (nuint)width, (nuint)height)
                     : _bc7(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, (nuint)width, (nuint)height)) == 0;
+            }
+        }
+
+        public static bool TryDecodeEtc2Rgb(ReadOnlySpan<byte> src, Span<byte> dst, int width, int height, int depth, int levels, int layers)
+        {
+            if (!IsAvailable || width <= 0 || height <= 0 || depth <= 0 || levels <= 0 || layers <= 0 || src.IsEmpty || dst.IsEmpty) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pSrc = src)
+            fixed (byte* pDst = dst)
+            {
+                return _etc2Rgb(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, width, height, depth, levels, layers) == 0;
+            }
+        }
+
+        public static bool TryDecodeEtc2Pta(ReadOnlySpan<byte> src, Span<byte> dst, int width, int height, int depth, int levels, int layers)
+        {
+            if (!IsAvailable || width <= 0 || height <= 0 || depth <= 0 || levels <= 0 || layers <= 0 || src.IsEmpty || dst.IsEmpty) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pSrc = src)
+            fixed (byte* pDst = dst)
+            {
+                return _etc2Pta(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, width, height, depth, levels, layers) == 0;
+            }
+        }
+
+        public static bool TryDecodeEtc2Rgba(ReadOnlySpan<byte> src, Span<byte> dst, int width, int height, int depth, int levels, int layers)
+        {
+            if (!IsAvailable || width <= 0 || height <= 0 || depth <= 0 || levels <= 0 || layers <= 0 || src.IsEmpty || dst.IsEmpty) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pSrc = src)
+            fixed (byte* pDst = dst)
+            {
+                return _etc2Rgba(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, width, height, depth, levels, layers) == 0;
+            }
+        }
+
+        public static bool TryEncodeBc7(ReadOnlySpan<byte> src, Span<byte> dst, int width, int height, int depth, int levels, int layers)
+        {
+            if (!IsAvailable || width <= 0 || height <= 0 || depth <= 0 || levels <= 0 || layers <= 0 || src.IsEmpty || dst.IsEmpty) return false;
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pSrc = src)
+            fixed (byte* pDst = dst)
+            {
+                return _encodeBc7(pSrc, (nuint)src.Length, pDst, (nuint)dst.Length, width, height, depth, levels, layers) == 0;
             }
         }
     }

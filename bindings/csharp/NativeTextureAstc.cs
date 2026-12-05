@@ -15,6 +15,8 @@ namespace Ryujinx.Graphics.Texture.Astc
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, uint*, int, int, int> _decompressBlock;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int> _decodeSeq;
         private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int> _decodeParallel;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int, int, int, int, int, nuint> _queryBc7Size;
+        private static readonly delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int> _transcodeBc7;
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -41,6 +43,8 @@ namespace Ryujinx.Graphics.Texture.Astc
                     _decompressBlock = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, uint*, int, int, int>)GetExportPtr(handle, "ryu_astc_decompress_block");
                     _decodeSeq = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_astc_decode_to_rgba8");
                     _decodeParallel = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_astc_decode_to_rgba8_parallel");
+                    _queryBc7Size = (delegate* unmanaged[Cdecl, SuppressGCTransition]<int, int, int, int, int, nuint>)GetExportPtr(handle, "ryu_astc_query_bc7_size");
+                    _transcodeBc7 = (delegate* unmanaged[Cdecl]<byte*, nuint, byte*, nuint, int, int, int, int, int, int, int, int>)GetExportPtr(handle, "ryu_astc_transcode_bc7");
 
                     if (_version != null)
                     {
@@ -52,6 +56,8 @@ namespace Ryujinx.Graphics.Texture.Astc
                         && _decompressBlock != null
                         && _decodeSeq != null
                         && _decodeParallel != null
+                        && _queryBc7Size != null
+                        && _transcodeBc7 != null
                         && version >= 0x00010000;
                 }
             }
@@ -95,6 +101,33 @@ namespace Ryujinx.Graphics.Texture.Astc
                 return blocks >= 64
                     ? _decodeParallel(pIn, (nuint)data.Length, pOut, (nuint)output.Length, blockWidth, blockHeight, width, height, depth, levels, layers)
                     : _decodeSeq(pIn, (nuint)data.Length, pOut, (nuint)output.Length, blockWidth, blockHeight, width, height, depth, levels, layers);
+            }
+        }
+
+        public static nuint QueryBc7Size(int width, int height, int depth, int levels, int layers) =>
+            IsAvailable ? _queryBc7Size(width, height, depth, levels, layers) : 0;
+
+        public static int TranscodeToBc7(
+            ReadOnlySpan<byte> data,
+            Span<byte> bc7Output,
+            int blockWidth,
+            int blockHeight,
+            int width,
+            int height,
+            int depth,
+            int levels,
+            int layers)
+        {
+            if (!IsAvailable || data.IsEmpty || bc7Output.IsEmpty)
+            {
+                return StatusUnavailable;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (byte* pIn = data)
+            fixed (byte* pOut = bc7Output)
+            {
+                return _transcodeBc7(pIn, (nuint)data.Length, pOut, (nuint)bc7Output.Length, blockWidth, blockHeight, width, height, depth, levels, layers);
             }
         }
     }

@@ -8,7 +8,9 @@ pub mod bc4;
 pub mod bc5;
 pub mod bc6h;
 pub mod bc7;
+pub mod bc7_enc;
 pub mod block;
+pub mod etc2;
 pub mod ffi;
 pub mod tables;
 

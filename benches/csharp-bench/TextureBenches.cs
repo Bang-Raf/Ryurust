@@ -57,6 +57,108 @@ namespace RyurustBench
                 double sp = csNs / Math.Max(1.0, rsNs);
                 results.Add(new("ryu-texture-bcn", c.Name, parity, parity ? "exact" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "tune"));
             }
+
+            // ETC2 RGB / PTA / RGBA 512x512 parity + ABBA microbench (exercising all modes across pseudo-random blocks)
+            const int ew = 512, eh = 512;
+            byte[] etcSrc8 = MakeBytes((ew / 4) * (eh / 4) * 8, 77);
+            byte[] etcSrc16 = MakeBytes((ew / 4) * (eh / 4) * 16, 88);
+
+            (string Name, Func<MemoryOwner<byte>> Run, int Iters)[] etcCases =
+            [
+                ("ETC2 RGB 512x512", () => ETC2Decoder.DecodeRgb(etcSrc8, ew, eh, 1, 1, 1), 30),
+                ("ETC2 PTA 512x512", () => ETC2Decoder.DecodePta(etcSrc8, ew, eh, 1, 1, 1), 30),
+                ("ETC2 RGBA 512x512", () => ETC2Decoder.DecodeRgba(etcSrc16, ew, eh, 1, 1, 1), 30),
+            ];
+
+            foreach (var c in etcCases)
+            {
+                RyurustRuntime.BypassNative = true;
+                using MemoryOwner<byte> csOut = c.Run();
+                RyurustRuntime.BypassNative = false;
+                using MemoryOwner<byte> rsOut = c.Run();
+                bool parity = csOut.Span.SequenceEqual(rsOut.Span);
+
+                for (int i = 0; i < 10; i++)
+                {
+                    RyurustRuntime.BypassNative = true;
+                    using (c.Run()) { }
+                    RyurustRuntime.BypassNative = false;
+                    using (c.Run()) { }
+                }
+
+                RyurustRuntime.BypassNative = true;
+                var (_, cs1) = BenchRunner.Measure(() => { using var o = c.Run(); }, c.Iters);
+                RyurustRuntime.BypassNative = false;
+                var (_, rs1) = BenchRunner.Measure(() => { using var o = c.Run(); }, c.Iters);
+                var (_, rs2) = BenchRunner.Measure(() => { using var o = c.Run(); }, c.Iters);
+                RyurustRuntime.BypassNative = true;
+                var (_, cs2) = BenchRunner.Measure(() => { using var o = c.Run(); }, c.Iters);
+                RyurustRuntime.BypassNative = false;
+
+                double csMed = 0.5 * (cs1 + cs2);
+                double rsMed = 0.5 * (rs1 + rs2);
+                double sp = csMed / Math.Max(1.0, rsMed);
+                bool strict = Math.Max(rs1, rs2) < Math.Min(cs1, cs2) && sp >= 1.20;
+                results.Add(new("ryu-texture-bcn", c.Name, parity, parity ? $"exact C#=[{cs1:F0},{cs2:F0}] Rs=[{rs1:F0},{rs2:F0}] nonOverlap={strict}" : "mismatch", csMed, rsMed, sp, strict ? "keep" : "fail"));
+            }
+
+            // Stage 4: BC7Encoder.EncodeBC7 (512x512 single & 256x256x8 mip=5 array)
+            var bc7Cases = new (string Name, int Width, int Height, int Depth, int Levels, int Layers, int Iters)[]
+            {
+                ("EncodeBC7 512x512", 512, 512, 1, 1, 1, 15),
+                ("EncodeBC7 Array 256x256x8 mip=5", 256, 256, 1, 5, 8, 8),
+            };
+
+            foreach (var bc in bc7Cases)
+            {
+                int rgbaLen = 0;
+                for (int l = 0; l < bc.Levels; l++)
+                {
+                    int lw = Math.Max(1, bc.Width >> l);
+                    int lh = Math.Max(1, bc.Height >> l);
+                    int ld = Math.Max(1, bc.Depth >> l);
+                    rgbaLen += lw * lh * ld * bc.Layers * 4;
+                }
+
+                byte[] srcRgba = MakeCompositeRgba(rgbaLen);
+
+                RyurustRuntime.BypassNative = true;
+                using MemoryOwner<byte> csEnc = BCnEncoder.EncodeBC7(srcRgba, bc.Width, bc.Height, bc.Depth, bc.Levels, bc.Layers);
+                using MemoryOwner<byte> csDec = BCnDecoder.DecodeBC7(csEnc.Span, bc.Width, bc.Height, bc.Depth, bc.Levels, bc.Layers);
+                RyurustRuntime.BypassNative = false;
+                using MemoryOwner<byte> rsEnc = BCnEncoder.EncodeBC7(srcRgba, bc.Width, bc.Height, bc.Depth, bc.Levels, bc.Layers);
+                RyurustRuntime.BypassNative = true;
+                using MemoryOwner<byte> rsDec = BCnDecoder.DecodeBC7(rsEnc.Span, bc.Width, bc.Height, bc.Depth, bc.Levels, bc.Layers);
+                RyurustRuntime.BypassNative = false;
+
+                double csPsnr = ComputePsnr(srcRgba, csDec.Span);
+                double rsPsnr = ComputePsnr(srcRgba, rsDec.Span);
+                bool alphaOk = OpaqueAlphaExact(srcRgba, rsDec.Span);
+                bool parity = rsPsnr >= csPsnr - 0.25 && alphaOk;
+
+                RyurustRuntime.BypassNative = true;
+                var (_, cs1) = BenchRunner.Measure(() => { using var o = BCnEncoder.EncodeBC7(srcRgba, bc.Width, bc.Height, bc.Depth, bc.Levels, bc.Layers); }, bc.Iters);
+                RyurustRuntime.BypassNative = false;
+                var (_, rs1) = BenchRunner.Measure(() => { using var o = BCnEncoder.EncodeBC7(srcRgba, bc.Width, bc.Height, bc.Depth, bc.Levels, bc.Layers); }, bc.Iters);
+                var (_, rs2) = BenchRunner.Measure(() => { using var o = BCnEncoder.EncodeBC7(srcRgba, bc.Width, bc.Height, bc.Depth, bc.Levels, bc.Layers); }, bc.Iters);
+                RyurustRuntime.BypassNative = true;
+                var (_, cs2) = BenchRunner.Measure(() => { using var o = BCnEncoder.EncodeBC7(srcRgba, bc.Width, bc.Height, bc.Depth, bc.Levels, bc.Layers); }, bc.Iters);
+                RyurustRuntime.BypassNative = false;
+
+                double csMed = 0.5 * (cs1 + cs2);
+                double rsMed = 0.5 * (rs1 + rs2);
+                double sp = csMed / Math.Max(1.0, rsMed);
+                bool strict = Math.Max(rs1, rs2) < Math.Min(cs1, cs2) && sp >= 1.20;
+                results.Add(new(
+                    "ryu-texture-bcn",
+                    bc.Name,
+                    parity,
+                    $"PSNR C#={csPsnr:F2}dB Rs={rsPsnr:F2}dB a255={alphaOk} C#=[{cs1:F0},{cs2:F0}] Rs=[{rs1:F0},{rs2:F0}] nonOverlap={strict}",
+                    csMed,
+                    rsMed,
+                    sp,
+                    parity && strict ? "keep" : "fail"));
+            }
         }
 
         public static void RunAstc(List<BenchCaseResult> results)
@@ -101,6 +203,70 @@ namespace RyurustBench
 
             double sp = csNs / Math.Max(1.0, rsNs);
             results.Add(new("ryu-texture-astc", "ASTC 8x8 256x256", parity, parity ? "exact" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "tune"));
+
+            // Stage 4: Fused ASTC 8x8 -> BC7 transcode (256x256x8 mip=4)
+            const int fw = 256, fh = 256, fd = 1, fLevels = 4, fLayers = 8, fBw = 8, fBh = 8;
+            int fBlocks = 0;
+            for (int l = 0; l < fLevels; l++)
+            {
+                int lw = Math.Max(1, fw >> l);
+                int lh = Math.Max(1, fh >> l);
+                int ld = Math.Max(1, fd >> l);
+                fBlocks += ((lw + fBw - 1) / fBw) * ((lh + fBh - 1) / fBh) * ld * fLayers;
+            }
+            byte[] astcVol = MakeValidAstcBlocks(fBlocks);
+
+            RyurustRuntime.BypassNative = true;
+            AstcDecoder.TryDecodeToRgba8P(astcVol, fBw, fBh, fw, fh, fd, fLevels, fLayers, out MemoryOwner<byte> csAstcRgba);
+            using MemoryOwner<byte> csFusedBc7 = BCnEncoder.EncodeBC7(csAstcRgba.Memory, fw, fh, fd, fLevels, fLayers);
+            using MemoryOwner<byte> csFusedDec = BCnDecoder.DecodeBC7(csFusedBc7.Span, fw, fh, fd, fLevels, fLayers);
+            RyurustRuntime.BypassNative = false;
+
+            bool fusedOk = AstcDecoder.TryTranscodeToBc7(astcVol, fBw, fBh, fw, fh, fd, fLevels, fLayers, out MemoryOwner<byte> rsFusedBc7, out bool hadInvalid);
+            RyurustRuntime.BypassNative = true;
+            using MemoryOwner<byte> rsFusedDec = BCnDecoder.DecodeBC7(rsFusedBc7.Span, fw, fh, fd, fLevels, fLayers);
+            RyurustRuntime.BypassNative = false;
+
+            double fCsPsnr = ComputePsnr(csAstcRgba.Span, csFusedDec.Span);
+            double fRsPsnr = ComputePsnr(csAstcRgba.Span, rsFusedDec.Span);
+            bool fCsAlphaOk = OpaqueAlphaExact(csAstcRgba.Span, csFusedDec.Span);
+            bool fAlphaOk = OpaqueAlphaExact(csAstcRgba.Span, rsFusedDec.Span);
+            bool fAlphaParity = fAlphaOk || !fCsAlphaOk;
+            bool fParity = fusedOk && !hadInvalid && fRsPsnr >= fCsPsnr - 0.25 && fAlphaParity;
+            csAstcRgba.Dispose();
+            rsFusedBc7.Dispose();
+
+            MemoryOwner<byte> RunCSharpAstcToBc7()
+            {
+                AstcDecoder.TryDecodeToRgba8P(astcVol, fBw, fBh, fw, fh, fd, fLevels, fLayers, out MemoryOwner<byte> dec);
+                using (dec)
+                {
+                    return BCnEncoder.EncodeBC7(dec.Memory, fw, fh, fd, fLevels, fLayers);
+                }
+            }
+
+            RyurustRuntime.BypassNative = true;
+            var (_, fcs1) = BenchRunner.Measure(() => { using var o = RunCSharpAstcToBc7(); }, 8);
+            RyurustRuntime.BypassNative = false;
+            var (_, frs1) = BenchRunner.Measure(() => { AstcDecoder.TryTranscodeToBc7(astcVol, fBw, fBh, fw, fh, fd, fLevels, fLayers, out var o, out _); o?.Dispose(); }, 8);
+            var (_, frs2) = BenchRunner.Measure(() => { AstcDecoder.TryTranscodeToBc7(astcVol, fBw, fBh, fw, fh, fd, fLevels, fLayers, out var o, out _); o?.Dispose(); }, 8);
+            RyurustRuntime.BypassNative = true;
+            var (_, fcs2) = BenchRunner.Measure(() => { using var o = RunCSharpAstcToBc7(); }, 8);
+            RyurustRuntime.BypassNative = false;
+
+            double fCsMed = 0.5 * (fcs1 + fcs2);
+            double fRsMed = 0.5 * (frs1 + frs2);
+            double fSp = fCsMed / Math.Max(1.0, fRsMed);
+            bool fStrict = Math.Max(frs1, frs2) < Math.Min(fcs1, fcs2) && fSp >= 1.20;
+            results.Add(new(
+                "ryu-texture-astc",
+                "Fused ASTC 8x8->BC7 256x256x8 mip=4",
+                fParity,
+                $"PSNR C#={fCsPsnr:F2}dB Rs={fRsPsnr:F2}dB a255(C#/Rs)={fCsAlphaOk}/{fAlphaOk} C#=[{fcs1:F0},{fcs2:F0}] Rs=[{frs1:F0},{frs2:F0}] nonOverlap={fStrict}",
+                fCsMed,
+                fRsMed,
+                fSp,
+                fParity && fStrict ? "keep" : "fail"));
         }
 
         public static void RunPixelConverter(List<BenchCaseResult> results)
@@ -230,6 +396,163 @@ namespace RyurustBench
 
             double sp = csNs / Math.Max(1.0, rsNs);
             results.Add(new("ryu-texture-matcher", "ViewFormatCompatible matrix", mismatches == 0, mismatches == 0 ? "225/225 pairs" : $"{mismatches} diffs", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
+        }
+
+        private static byte[] MakeCompositeRgba(int len)
+        {
+            byte[] buf = new byte[len];
+            int pixels = len / 4;
+            for (int i = 0; i < pixels; i++)
+            {
+                int x = i & 63;
+                int y = (i >> 6) & 63;
+                int region = (i >> 12) & 3;
+                uint h = (uint)(i * 2654435761u);
+                byte r, g, b, a;
+                switch (region)
+                {
+                    case 0: // gradient + opaque
+                        r = (byte)(x * 4);
+                        g = (byte)(y * 4);
+                        b = (byte)((x + y) * 2);
+                        a = 255;
+                        break;
+                    case 1: // checkerboard + opaque
+                        byte v = ((x ^ y) & 4) != 0 ? (byte)230 : (byte)28;
+                        r = v;
+                        g = (byte)(255 - v);
+                        b = (byte)((h >> 8) & 0xFF);
+                        a = 255;
+                        break;
+                    case 2: // pseudo-random noise + opaque
+                        r = (byte)(h & 0xFF);
+                        g = (byte)((h >> 8) & 0xFF);
+                        b = (byte)((h >> 16) & 0xFF);
+                        a = 255;
+                        break;
+                    default: // semi-transparent alpha gradient
+                        r = (byte)(x * 4);
+                        g = (byte)(y * 4);
+                        b = (byte)((h >> 24) & 0xFF);
+                        a = (byte)((i & 31) == 0 ? 255 : ((x * 4 + 17) & 0xFF));
+                        break;
+                }
+                int o = i * 4;
+                buf[o + 0] = r;
+                buf[o + 1] = g;
+                buf[o + 2] = b;
+                buf[o + 3] = a;
+            }
+            return buf;
+        }
+
+        private static byte[] MakeValidAstcBlocks(int blockCount)
+        {
+            const int poolSize = 64;
+            byte[] pool = new byte[poolSize * 16];
+            // Fill 32 deterministic varied void-extent LDR blocks (even slots).
+            for (int slot = 0; slot < poolSize; slot += 2)
+            {
+                int o = slot * 16;
+                pool[o + 0] = 0xFC;
+                pool[o + 1] = 0xFD;
+                pool[o + 2] = 0xFF;
+                pool[o + 3] = 0xFF;
+                pool[o + 4] = 0xFF;
+                pool[o + 5] = 0xFF;
+                pool[o + 6] = 0xFF;
+                pool[o + 7] = 0xFF;
+                byte r = (byte)((slot * 37) & 0xFF);
+                byte g = (byte)((slot * 73 + 41) & 0xFF);
+                byte b = (byte)((slot * 113 + 89) & 0xFF);
+                byte a = (slot & 3) == 0 ? (byte)((slot * 19 + 55) & 0xFF) : (byte)0xFF;
+                pool[o + 8] = r; pool[o + 9] = r;
+                pool[o + 10] = g; pool[o + 11] = g;
+                pool[o + 12] = b; pool[o + 13] = b;
+                pool[o + 14] = a; pool[o + 15] = a;
+            }
+
+            // Fill 32 valid high-variance non-void-extent ASTC 8x8 blocks (odd slots) so BC7 exercises Modes 1/4/7.
+            byte[] cand = new byte[16];
+            ulong rng = 0x9E37_79B9_7F4A_7C15UL;
+            int oddSlot = 1;
+            int attempts = 0;
+            while (oddSlot < poolSize && attempts < 20000)
+            {
+                attempts++;
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                BitConverter.TryWriteBytes(cand.AsSpan(0, 8), rng);
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                BitConverter.TryWriteBytes(cand.AsSpan(8, 8), rng);
+
+                if ((cand[0] & 0xFF) == 0xFC && (cand[1] & 0x01) == 0x01)
+                {
+                    continue;
+                }
+
+                if (AstcDecoder.TryDecodeToRgba8(cand, 8, 8, 8, 8, 1, 1, 1, out Span<byte> dec) && dec.Length >= 256)
+                {
+                    byte minR = 255, maxR = 0;
+                    for (int px = 0; px < 256; px += 4)
+                    {
+                        if (dec[px] < minR) minR = dec[px];
+                        if (dec[px] > maxR) maxR = dec[px];
+                    }
+                    if (maxR - minR >= 24)
+                    {
+                        cand.CopyTo(pool, oddSlot * 16);
+                        oddSlot += 2;
+                    }
+                }
+            }
+
+            byte[] buf = new byte[blockCount * 16];
+            for (int i = 0; i < blockCount; i++)
+            {
+                int srcOff = (i & (poolSize - 1)) * 16;
+                Buffer.BlockCopy(pool, srcOff, buf, i * 16, 16);
+            }
+            return buf;
+        }
+
+        private static double ComputePsnr(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+        {
+            if (a.Length != b.Length || a.Length == 0)
+            {
+                return 0.0;
+            }
+            double sse = 0.0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                double d = a[i] - b[i];
+                sse += d * d;
+            }
+            if (sse <= 0.0)
+            {
+                return 99.99;
+            }
+            double mse = sse / a.Length;
+            return 10.0 * Math.Log10((255.0 * 255.0) / mse);
+        }
+
+        private static bool OpaqueAlphaExact(ReadOnlySpan<byte> srcRgba, ReadOnlySpan<byte> decRgba)
+        {
+            if (srcRgba.Length != decRgba.Length)
+            {
+                return false;
+            }
+            for (int i = 3; i < srcRgba.Length; i += 4)
+            {
+                if (srcRgba[i] == 255 && decRgba[i] != 255)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 }

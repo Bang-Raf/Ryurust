@@ -405,6 +405,34 @@ Final cleaned confirmation suite (`phase4-final`, `gamemoderun`, Vulkan, `--no-g
 | **Warm 15 s Unbounded** | **SMBJ** | **`optimal`** | **219.74 ms** | **119.84 ms** | **7403.58 ms** | **214.89** | **17.971 ms** | **29.05** |
 | **Cold 10 s Switch VSync** | **TOTK** | `off` \| **`optimal`** | 0.01 \| 0.01 ms | 0.23 \| 0.26 ms | 16534.26 \| 17007.32 ms | 18.37 \| **19.02** | 100.746 \| 101.466 ms | 0.65 \| **0.82** |
 
+### 9.6 Phase 5 (`v0.2.0-rc.3`): Counterbalanced ABBA Rewrites (`ryu-memory-pagetable`, `ryu-texture-bcn`, `ryu-texture-astc`)
+
+Four candidate Rust/FFI optimizations were evaluated strictly with two-level ABBA gates (L1 `.NET 10` parity + `C#1 -> Rs1 -> Rs2 -> C#2` non-overlapping speedup >= `1.20x`, followed by L2 Vulkan counterbalanced `A1 -> B1 -> B2 -> A2` with `gamemoderun` and `/usr/bin/time` RSS/CPU tracking):
+
+1. **Stage 1 (`ryu-memory-pagetable` range queries & region coalescing — ACCEPTED)**:
+   - Added `ryu_pagetable_is_range_nonzero`, `ryu_pagetable_is_contiguous`, and `ryu_pagetable_coalesce_runs` (`RyuContiguousRun`) in Rust and wired `PageTable<T>` / `NativeMemoryPageTable` / `AddressSpaceManager` / `MemoryManagerHostMapped` / `HostTracked/NativePageTable` / `HvMemoryManager` to collapse per-page P/Invoke loops into single contiguous FFI queries.
+   - **L1 (`RyurustBench`)**: `Read 256 VAs` `1.65 us -> 1.28 us` (`1.29x`), `Map+Unmap 16MiB` `516.31 us -> 1.52 us` (`339.90x`, non-overlap), `IsRangeMapped 16MiB` `30.20 us -> 860.0 ns` (`35.12x`, non-overlap), `CoalesceRegions 16MiB` `64.42 us -> 1.61 us` (`40.03x`, non-overlap).
+   - **L2 (15 s Unbounded)**: cut `ryu_memory_pagetable` P/Invoke calls by **-50.2%** on TOTK (`3,298,857 -> 1,641,582`, `MAX_RSS_KB -0.54%` non-overlap) and **-67.9%** on SMBJ (`6,611,236 -> 2,122,089`, `shaderCacheMs -1.39%` non-overlap), `fallbacks=0`.
+2. **Stage 2 (`ryu-shader-cache` Brotli + `ryu-storage-fs` Deflate compress — REJECTED & REVERTED)**:
+   - Pure-Rust `brotli-decompressor` measured **`0.03x–0.04x`** (`6.99–7.26 ms` vs `.NET 10` native `libbrotlidec` `184–248 us`), and `libdeflater` level-1 compression measured **`0.57x`** (`669.10 us` vs `.NET 10` native `zlib-ng` `379.99 us`). Both were rejected at L1 and cleanly reverted before touching Ryubing integration.
+3. **Stage 3 (`ryu-texture-bcn` parallel `ETC2 / EAC` decoding — ACCEPTED)**:
+   - Added `etc2.rs` (`ryu_bcn_decode_etc2_rgb`, `ryu_bcn_decode_etc2_pta`, `ryu_bcn_decode_etc2_rgba` with compile-time modifier LUTs and Rayon slice parallelism) and wired `ETC2Decoder.cs` for `output.Length >= 4096`.
+   - **L1 (`RyurustBench`)**: exact parity with `ETC2 RGB 512x512` `2.02 ms -> 103.64 us` (**19.50x**), `ETC2 PTA 512x512` `2.03 ms -> 261.35 us` (**7.78x**), and `ETC2 RGBA 512x512` `2.67 ms -> 199.59 us` (**13.37x**), all `nonOverlap=True`.
+   - **L2 (SMBJ 15 s Switch)**: `avgFps +0.32%` (`58.63 -> 58.82`, non-overlap), `1% Low +2.48%`, `shaderCacheMs -6.88%`, `fallbacks=0`.
+4. **Stage 4 (`ryu-texture-bcn` AVX2 `BC7Encoder.EncodeBC7` + `ryu-texture-astc` fused zero-LOH `ASTC -> BC7` transcoding — ACCEPTED)**:
+   - Initial scalar `bc7_enc.rs` failed L1 (`0.49x` vs C#'s hand-vectorized `Sse41` `BC7Encoder.cs`) due to scalar loops, per-pixel integer division (`idiv`), and missing partition early-exit. Vectorizing `bc7_enc.rs` with runtime-detected `x86_64` AVX2 (`is_x86_feature_detected!("avx2")`), zero `idiv`, partition early-exit, endpoint reuse, and 4-row Rayon chunks cleared L1, and `ryu_astc_transcode_bc7` fused ASTC decode + BC7 encode in `<=16 KiB` tile strips without full-image RGBA8 LOH allocation (`AstcDecoder.TryTranscodeToBc7` + `Texture.cs`).
+   - **L1 (`RyurustBench`)**: `EncodeBC7 512x512` `3.47 ms -> 2.04 ms` (**1.70x**, PSNR `21.00 dB == 21.00 dB`, `a255=True`, non-overlap); `EncodeBC7 Array 256x256x8 mip=5` `10.78 ms -> 5.32 ms` (**2.03x**, PSNR `18.99 dB == 18.99 dB`, `a255=True`, non-overlap); `Fused ASTC 8x8->BC7 256x256x8 mip=4` (mixed void-extent + high-variance ASTC blocks) `9.84 ms -> 3.92 ms` (**2.51x**, PSNR `27.20 dB == 27.20 dB`, `nonOverlap=True`).
+   - **L2 incremental (TOTK 20 s Switch `--enable-texture-recompression`, `Stage 3 -> Stage 4`)**: `MAX_RSS_KB` **`6,319,068 -> 5,636,052 KB` (`-10.81%`, `-683 MiB`, non-overlap)**, `avgFps` **`20.75 -> 23.95` (`+15.45%`, non-overlap)**, `1% Low` **`0.87 -> 1.23` (`+41.95%`, non-overlap)**, `p99FrameMs` **`207.12 -> 50.92 ms` (`-75.41%`, non-overlap)**, `USER_S -6.27%`, `SYS_S -17.91%`, `fallbacks=0`.
+
+Cumulative counterbalanced ABBA (`v0.2.0-rc.2` baseline -> `v0.2.0-rc.3`, Vulkan + `gamemoderun`):
+
+| Benchmark | Title | Baseline mean (`rc.2`) | Candidate mean (`rc.3`) | Delta | ABBA Verdict |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **20 s Switch `--recomp`** | **TOTK** | `6,285,024 KB` \| `22.75 FPS` \| `p99 90.65 ms` | **`5,628,058 KB` \| `25.14 FPS` \| `p99 40.22 ms`** | **`-10.45% RSS` \| `+10.55% FPS` \| `-55.63% p99`** | **PASS (non-overlap, `fb=0`)** |
+| **15 s Switch (native ASTC)** | **TOTK** | `p95 43.12 ms` \| `22.05 FPS` | **`p95 34.64 ms` \| `24.01 FPS`** | **`-19.67% p95` \| `+8.86% FPS`** | **PASS (`p95` non-overlap, `fb=0`)** |
+| **15 s Switch** | **SMP** | `59.78 FPS` \| `1% 38.91` \| `15.57u` | **`59.83 FPS` \| `1% 41.37` \| `14.88u`** | **`+0.08% FPS` \| `+6.31% 1%` \| `-4.49% CPU`** | **PASS (non-overlap, `fb=0`)** |
+| **15 s Unbounded** | **SMBJ** | `190.00 FPS` \| `p99 22.97 ms` | **`207.23 FPS` \| `p99 21.44 ms`** | **`+9.07% FPS` \| `-6.65% p99`** | **PASS (non-overlap, `fb=0`)** |
+
 ## 10. Next steps (future work)
 
 - Complete SPIR-V emission in `ryu-shader-transpiler` before wiring it into `Ryujinx.Graphics.Shader`.

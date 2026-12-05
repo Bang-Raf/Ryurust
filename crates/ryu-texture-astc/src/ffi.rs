@@ -1,3 +1,4 @@
+use crate::bc7_transcode::{bc7_enc::Bc7Extent, query_bc7_size, transcode_astc_to_bc7};
 use crate::decoder::{decode_astc_to_rgba8, decompress_block, query_decompressed_size};
 
 pub const RYU_TEXTURE_ASTC_VERSION: u32 = 0x0001_0000;
@@ -195,6 +196,84 @@ pub unsafe extern "C" fn ryu_astc_decode_to_rgba8_parallel(
     }
 }
 
+#[no_mangle]
+pub extern "C" fn ryu_astc_query_bc7_size(
+    width: i32,
+    height: i32,
+    depth: i32,
+    levels: i32,
+    layers: i32,
+) -> usize {
+    if width <= 0 || height <= 0 || depth <= 0 || levels <= 0 || layers <= 0 {
+        return 0;
+    }
+    query_bc7_size(
+        width as usize,
+        height as usize,
+        depth as usize,
+        levels as usize,
+        layers as usize,
+    )
+    .unwrap_or(0)
+}
+
+/// Fused ASTC decode + BC7 recompression without intermediate full-image RGBA8 buffers.
+///
+/// Returns `0` when all blocks valid, `1` when invalid ASTC blocks were encountered (or short input/output),
+/// `-1` on null pointers, and `-2` on invalid dimensions.
+///
+/// # Safety
+/// `input_ptr` (`input_len`) and `output_ptr` (`output_len`) must be non-null and non-overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn ryu_astc_transcode_bc7(
+    input_ptr: *const u8,
+    input_len: usize,
+    output_ptr: *mut u8,
+    output_len: usize,
+    block_width: i32,
+    block_height: i32,
+    width: i32,
+    height: i32,
+    depth: i32,
+    levels: i32,
+    layers: i32,
+) -> i32 {
+    if input_ptr.is_null() || output_ptr.is_null() {
+        return -1;
+    }
+    if block_width <= 0
+        || block_height <= 0
+        || width <= 0
+        || height <= 0
+        || depth <= 0
+        || levels <= 0
+        || layers <= 0
+    {
+        return -2;
+    }
+
+    let in_slice = std::slice::from_raw_parts(input_ptr, input_len);
+    let out_slice = std::slice::from_raw_parts_mut(output_ptr, output_len);
+    let extent = Bc7Extent {
+        width: width as usize,
+        height: height as usize,
+        depth: depth as usize,
+        levels: levels as usize,
+        layers: layers as usize,
+    };
+
+    match transcode_astc_to_bc7(
+        in_slice,
+        out_slice,
+        block_width as usize,
+        block_height as usize,
+        extent,
+    ) {
+        Some(true) => 0,
+        Some(false) | None => 1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +336,66 @@ mod tests {
                     1
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fused_astc_to_bc7_aligned_and_unaligned_work() {
+        // Test both 8x8 aligned (32x32) and 5x5 unaligned odd edge (17x13, 2 mips) void-extent ASTC blocks.
+        let void_block = [
+            0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60,
+            0xFF, 0xFF,
+        ];
+        unsafe {
+            assert_eq!(
+                ryu_astc_transcode_bc7(ptr::null(), 16, ptr::null_mut(), 16, 8, 8, 8, 8, 1, 1, 1),
+                -1
+            );
+
+            // Aligned 8x8 -> 32x32 (16 ASTC blocks -> 64 BC7 blocks)
+            let astc_8x8: Vec<u8> = void_block.iter().cycle().take(16 * 16).copied().collect();
+            let bc7_len_8x8 = ryu_astc_query_bc7_size(32, 32, 1, 1, 1);
+            assert_eq!(bc7_len_8x8, 64 * 16);
+            let mut out_8x8 = vec![0u8; bc7_len_8x8];
+            assert_eq!(
+                ryu_astc_transcode_bc7(
+                    astc_8x8.as_ptr(),
+                    astc_8x8.len(),
+                    out_8x8.as_mut_ptr(),
+                    out_8x8.len(),
+                    8,
+                    8,
+                    32,
+                    32,
+                    1,
+                    1,
+                    1,
+                ),
+                0
+            );
+            assert!(out_8x8.iter().any(|&b| b != 0));
+
+            // Unaligned 5x5 -> 17x13, 2 mips (level 0: 4x3=12 blocks, level 1 (8x6): 2x2=4 blocks -> 16 ASTC blocks)
+            let astc_5x5: Vec<u8> = void_block.iter().cycle().take(16 * 16).copied().collect();
+            let bc7_len_5x5 = ryu_astc_query_bc7_size(17, 13, 1, 2, 1);
+            let mut out_5x5 = vec![0u8; bc7_len_5x5];
+            assert_eq!(
+                ryu_astc_transcode_bc7(
+                    astc_5x5.as_ptr(),
+                    astc_5x5.len(),
+                    out_5x5.as_mut_ptr(),
+                    out_5x5.len(),
+                    5,
+                    5,
+                    17,
+                    13,
+                    1,
+                    2,
+                    1,
+                ),
+                0
+            );
+            assert!(out_5x5.iter().any(|&b| b != 0));
         }
     }
 }
