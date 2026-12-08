@@ -12,26 +12,26 @@ issue tracker, not to the Ryubing project.
 - All 31 safe Ryurust crates are wired into Ryubing behind `Native*.IsAvailable`
   guards (`ryu-shader-transpiler` remains un-wired as an incomplete SPIR-V
   prototype).
-- `lib/` ships the **18 verified optimal libraries** listed in
+- `lib/` ships the **19 verified optimal libraries** listed in
   `integration/ryubing/ACTIVE_LIBS` (`libryu_*.so` on Linux, `ryu_*.dll` on
   Windows): texture codecs (`ryu_texture_astc`, `ryu_texture_bcn`,
   `ryu_tegra_swizzle`, `ryu_pixel_converter`), GPU/video/cache
   (`ryu_buffer_diff`, `ryu_interval_tree`, `ryu_shader_cache`,
-  `ryu_video_nvdec`), audio (`ryu_audio_dsp`, `ryu_audio_resampler`), memory/OS
-  (`ryu_memory_pagetable`, `ryu_memory_tracking`, `ryu_ipc_parser`), and
-  JIT/input/storage/hashing (`ryu_jit_regalloc`, `ryu_motion_fusion`,
-  `ryu_romfs_indexer`, `ryu_storage_fs`, `ryu_common_hash`).
-- 13 disabled-by-default crates (`ryu_audio_fx`, `ryu_audio_mixer`,
+  `ryu_tegra_mme`, `ryu_video_nvdec`), audio (`ryu_audio_dsp`,
+  `ryu_audio_resampler`), memory/OS (`ryu_memory_pagetable`,
+  `ryu_memory_tracking`, `ryu_ipc_parser`), and JIT/input/storage/hashing
+  (`ryu_jit_regalloc`, `ryu_motion_fusion`, `ryu_romfs_indexer`,
+  `ryu_storage_fs`, `ryu_common_hash`).
+- 12 disabled-by-default crates (`ryu_audio_fx`, `ryu_audio_mixer`,
   `ryu_gal_queue`, `ryu_gpu_gpfifo`, `ryu_host1x_syncpoint`,
   `ryu_kernel_scheduler`, `ryu_kernel_sync`, `ryu_maxwell_state`,
-  `ryu_surfaceflinger_queue`, `ryu_tegra_mme`, `ryu_texture_matcher`,
-  `ryu_video_vic`, `ryu_vulkan_descriptors`) remain wired behind
-  `DefaultOptimal = false` for A/B testing and are excluded from default
-  builds (`RYURUST_MODE=optimal`).
+  `ryu_surfaceflinger_queue`, `ryu_texture_matcher`, `ryu_video_vic`,
+  `ryu_vulkan_descriptors`) remain wired behind `DefaultOptimal = false` for
+  A/B testing and are excluded from default builds (`RYURUST_MODE=optimal`).
 - **Runtime A/B controls**:
-  - `RYURUST_MODE=optimal` (default): enables only the 18 verified optimal libs.
+  - `RYURUST_MODE=optimal` (default): enables only the 19 verified optimal libs.
   - `RYURUST_MODE=all`: enables all 31 wired libraries present in `lib/` (build
-    with `ALL_LIBS` to include the 13 disabled-by-default libraries).
+    with `ALL_LIBS` to include the 12 disabled-by-default libraries).
   - `RYURUST_MODE=off`: forces all 31 subsystems onto upstream C#.
   - `RYURUST_DISABLE=lib1,lib2`: disables specific libraries for ablation.
   - `RYURUST_STATS=1`: dumps per-library call and fallback counters at exit.

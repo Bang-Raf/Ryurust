@@ -481,6 +481,20 @@ All nine benchmarked titles were tested for 30 s of live scripted gameplay after
 | **Super Mario Party (60)** | CRASH (`oom=1`) | CRASH (`oom=1`) | **`59.93 / 49.58 / 32.8`** | **`5/5 (100%)`** consecutive passes (`59.93–60.00 FPS`, `1% Low 49.58–53.96`, `0` OOM) |
 | **Another Eden Begins (30)** | **`30.00` / `27.32` / `46.7`** | `30.00 / 28.80 / 36.9` | `29.97 / 25.88 / 66.8` | `p99` `34.12 ms` vs `34.65 ms` Upstream; `VmRSS` `3,743.2` vs `3,942.0 MB` |
 
-## 11. Next steps (future work)
+## 11. v0.4.0 Vulkan Pipeline Sidecar, Audio Sync & 19-Crate Evaluation (2026-12-08)
+
+All nine benchmarked titles plus enriched ABBA, 60 s PipeWire PCM audio, 3x SMP endurance, and isolated Cold -> Warm -> Corrupt sidecar lifecycle tests were evaluated on Intel Core Ultra 7 256V (16 GiB unified RAM, Niri Wayland, Mesa Intel Vulkan 22.5.0, Firmware 22.5.0):
+
+- **Quality Gates 1–5b**: All 5 gates PASSED (`322` exports verified, `0` failures, `Optimal policy sync check: active=19 bindings=19 runtime=19`, `GameplayBugfixBenches` `14/14 PASS`; `PackSegments 10-seg/25buf` `8.52x–8.75x`, `4-seg/8buf` `4.67x`, `Read 256 VAs` `1.39x`, `CommandListBatch 17-cmd` `0.92x` via non-ADPCM `Optimal` bypass).
+- **Suite 1 (`GPL=0` vs `GPL=1` ABBA, 30 s VSync ON)**: *TOTK* regressed under `GPL=1` (`29.44 -> 27.12` pureFPS, `1% Low 17.29 -> 12.77`, `bootSwap 19.50 -> 174.45 MB`), while *Smash* improved `1% Low` (`22.68 -> 28.06 FPS`, `+23.7%`, `0.0 MB` swap), confirming `ShouldEnableGpl` default `false` with opt-in `RYURUST_VULKAN_GPL=1`.
+- **Headless SMP ABBA (`compare-against-stable.sh` vs `0.3.0`, 120 frames)**: `ABBA VERDICT: PASS` (`avgFps 58.09 -> 58.17` `+0.14%`, `1% Low 21.30 -> 22.38` `+5.05%`, `0` timeouts, `0` fallbacks).
+- **Suite 2 (9-Game Warm 30 s VSync ON)**: `9/9 rc=0`, `0` OOM, `4,241,613` total FFI calls across 15 logging active crates (`0` fallbacks). Direct `LoadInitialVkCache` removed `0.4.0-rc.1`'s `vkMergePipelineCaches` swap spike on *TOTK* (`638.6–1,421.1 MB` -> `7.2 MB` boot / `6.7 MB` play, `29.23` avgFPS, `53.6 MB / 928` sidecar variants).
+- **Suite 3 (Counterbalanced ABBA, 30 s)**:
+  - *TOTK* (`0.3.0` vs `0.4.0-rc.2`, VSync ON): `avgFPS 26.29 -> 27.12` (`+0.83`), `pureFPS 26.21 -> 27.09` (`+0.88`), `1% Low 5.20 -> 11.97` (`+130.2%`), `max_ms 604.04 -> 270.24`, `bootSwap 172.9 -> 13.1 MB` (`-92.4%`), `overallSwap 932.9 -> 580.3 MB` (`B1` saw transient zram pressure `1,143.0 MB` vs `B2` `17.6 MB` / `29.35 FPS`).
+  - *Odyssey Unbounded* (`0.3.0` vs `0.4.0-rc.2`, VSync OFF): `avgFPS 134.25 -> 119.22`, `pureFPS 113.24 -> 105.58`, `1% Low 30.88 -> 31.36` (`0.3.0` `A1` started cooler at `51.0C` / `144.25 FPS` vs `60–61C` on subsequent legs). Controlled in-version ablation on `0.4.0-rc.2` (`RYURUST_MODE=off` vs `optimal`) confirmed parity/net gain: `avgFPS 129.43 -> 129.80` (`+0.37`), `pureFPS 109.67 -> 109.70`, `p50 116.62 -> 117.50`, `1% Low 29.65 -> 30.91` (`+1.26`), `max_ms 402.59 -> 370.14`, `RssAnon 910.25 -> 909.90 MB`.
+- **Suite 4 (60 s PipeWire PCM Audio + `3x` SMP Endurance)**: `0` clipped samples across all 3 architectures — *Another Eden* (`1024/240`, `0` underruns/dropped, `0.02/s` hard-step glitches, `47950.4/47945.7 Hz`), *Pikmin 4* (`1024/240/1024`, `0.20/s` hard-step glitches, `0.0047%` partial underrun, `47951.0–47997.7 Hz`), and *Smash* (`512`, `0.03/s` hard-step glitches, `0.0053%` partial underrun over 5.48M frames, `47940.5 Hz`). *Super Mario Party* passed `3/3` consecutive runs (`60.00 / 59.97 / 59.97 FPS`, `1% Low 51.59–55.46`, `0` OOM/underruns).
+- **Suite 5 (Isolated Cold -> Warm -> Corrupt Sidecar Lifecycle, SMP)**: `8/8` assertions PASSED — Cold (`vkcache=0B, variants=0`, `boot_pipe_ms=285.34 ms`, flushed `3,752,076 B` + `146,480 B` `RYPV` v3) -> Warm (`variants=113`, **`boot_pipe_ms=6.00 ms` `-97.9%`**, `stut>33ms=0`) -> Corrupt (`0xdeadbeef` 32B header overwrite logged `Ignored incompatible or corrupted pipeline variants cache`, fell back cleanly `vkcache=0B, variants=0`, `rc=0`, rewrote valid headers).
+
+## 12. Next steps (future work)
 
 - Complete SPIR-V emission in `ryu-shader-transpiler` before wiring it into `Ryujinx.Graphics.Shader`.

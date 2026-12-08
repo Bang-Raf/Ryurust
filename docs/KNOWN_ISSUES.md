@@ -7,6 +7,19 @@ fixed before the first public release (so reviewers know what changed and
 why). Anything still open is a good first issue; reference the crate name in
 the PR title.
 
+## Fixed in v0.4.0 (since v0.3.0)
+
+- **Vulkan pipeline sidecar persistence, unified-memory GPL bounding & zero-division template push**:
+  - Added `VulkanPipelineDiskCache` (`.vkcache` + `.variants` sidecars with `RYPV` v3 magic/header validation) and `VulkanCompatRenderPass` with direct `LoadInitialVkCache` + `PipelineBase.ReplaceInitialPipelineCache` initialization (eliminating `tempCache` + `vkMergePipelineCaches` ~210 MiB boot spike; *TOTK* ABBA `bootSwap` fell `172.9 -> 13.1 MB` / `-92.4%`, `1% Low` rose `5.20 -> 11.97 FPS`, and *Super Mario Party* warm `boot_pipe_ms` dropped `285.34 -> 6.00 ms` / `-97.9%` with graceful corrupt `0xdeadbeef` header recovery).
+  - Bounded `VulkanGplLibraryCache` (`256/256` entries on shared-memory systems vs `2048/4096` discrete, per-program `EvictProgramLibraries`, empirical `ShouldEnableGpl` opt-in gate defaulting `false`, enabled via `RYURUST_VULKAN_GPL=1` — empirically validated because GPL=1 improves *Smash* `1% Low` `22.68 -> 28.06 FPS` `+23.7%` at `0 MB` swap while regressing *TOTK* `29.44 -> 27.12 FPS` / `bootSwap 19.5 -> 174.45 MB`).
+  - Added Vulkan 1.3 negotiation, `EXT_extended_dynamic_state` / `EXT_extended_dynamic_state2` (`RYURUST_VULKAN_EDS`), `PipelineUid` canonicalization, and division-free `DescriptorSetTemplateWriter.Push<T>` (`MemoryMarshal.AsBytes(values).CopyTo(_data)`).
+- **SDL3 PipeWire audio crackle/desync resolution & ADPCM batching**:
+  - Kept persistent `_outputStream` with locked 240-frame `SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES`, added `ComputeDrainPlan` drift/latency capping, avoided zero-padding `additionalAmount`, fixed `SDL3AudioBuffer.SourceBuffer` aliasing (`SDL3HardwareDeviceSession.cs`, `SDL3AudioBuffer.cs`), raised `AudioDeviceSession` default `bufferRegisteredLimit` (`4 -> 16`, `MinRegisteredBytesTarget = 16384`), and fixed `AudioManager` callback event reset ordering.
+  - Added `CommandListBatcher.HasBatchableAdpcmVoices` non-ADPCM bypass in `Optimal` mode, `DataSourceHelper` sliced reads, `ryu-audio-resampler` v`0x0001_0001` (`ryu_adpcm_decode_and_resample_batch`, `decode_adpcm_sliced`, SSE4.1 unit-ratio resampling), and `ryu-audio-dsp` layout/overflow hardening. Verified over 60 s PipeWire PCM captures (`0` clipped samples, `0.02–0.20/s` hard-step glitches across *Another Eden*, *Pikmin 4*, and *Super Smash Bros. Ultimate* at `47.94–48.00 kHz`).
+- **`ACTIVE_LIBS` (`18 -> 19`), batch FFI paths & handle safety guards**:
+  - Promoted `ryu_tegra_mme` v`0x0001_0002` (`ryu_mme_match_hle` 13-entry macro matcher, `MME_FLAG_NEEDS_FALLBACK`) into `ACTIVE_LIBS`; kept `ryu_vulkan_descriptors` v`0x0001_0001` (`ryu_vk_desc_pack_segments`, `8.75x` at 10 segments) opt-in (`DefaultOptimal = false`) after `0` calls observed in Switch template workloads (`>= 8` segments).
+  - Added inline `NativeMemoryPageTable.IsRangeNonZeroInline`/`IsContiguousInline` (`<= 64` pages), `ryu_interval_tree_arena_view` (`0x0001_0001`), `ryu_gpfifo_parse_runs_v3` (`0x0001_0002`), and null-handle/fnptr guards across `NativeGalQueue`, `NativeKernelScheduler`, `NativeKernelSync`, and `NativeMaxwellState`.
+
 ## Fixed in v0.3.0 (since v0.2.0)
 
 - **FFI hot-path overhead reduction & `ACTIVE_LIBS` refinement (`23 -> 18` crates, `-90.23%` FFI calls)**:
@@ -52,8 +65,8 @@ the PR title.
 ### Incomplete & disabled-by-default crates (2026-12-04 audit)
 
 - **`ryu-shader-transpiler` (not live-wired, `DefaultOptimal = false`)**: Output is still an incomplete SPIR-V prototype; it is benchmarked in `RyurustBench` only and never wired into Ryubing's live Vulkan shader pipeline.
-- **13 wired crates disabled in `RYURUST_MODE=optimal` (`DefaultOptimal = false`)**:
-  - Measured slower or parity-neutral in `.NET 10` microbenchmarks (`RyurustBench`): `ryu-texture-matcher` (0.359x), `ryu-audio-mixer` (0.23x on steady-state `.NET 10` Tier-1 JIT for both `MixRamp 240` and `MixRampGrouped 16ch x 240`), `ryu-audio-fx` (1.012x), `ryu-tegra-mme` (0.398x), `ryu-vulkan-descriptors` (0.969x), `ryu-host1x-syncpoint` (0.255x), `ryu-kernel-sync` (0.769x / 0.80x).
+- **12 wired crates disabled in `RYURUST_MODE=optimal` (`DefaultOptimal = false`)**:
+  - Measured slower, parity-neutral, or zero-call in `.NET 10` / Switch workload audits (`RyurustBench` & real-game telemetry): `ryu-texture-matcher` (0.359x), `ryu-audio-mixer` (0.23x on steady-state `.NET 10` Tier-1 JIT for both `MixRamp 240` and `MixRampGrouped 16ch x 240`), `ryu-audio-fx` (1.012x), `ryu-vulkan-descriptors` (`0` Switch calls at `>= 8`-segment template path), `ryu-host1x-syncpoint` (0.255x), `ryu-kernel-sync` (0.769x / 0.80x).
   - Measured regressive or net-neutral/high-FFI-overhead in real-game ablations: `ryu-gal-queue` (`CircularSpanPool`), plus the 5 per-call FFI-bound crates disabled in `v0.3.0` (`ryu-gpu-gpfifo`, `ryu-maxwell-state`, `ryu-video-vic`, `ryu-kernel-scheduler`, `ryu-surfaceflinger-queue`).
   - Partial call-site gating inside active crates: `ryu-audio-resampler` stays active for ADPCM (`2.238x`) and gates `Resample` to `>= 2048` samples (since 240-sample resample measured `0.698x`).
 

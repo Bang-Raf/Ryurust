@@ -4,7 +4,7 @@ These rules apply to every human contributor and AI coding agent working on **Ry
 
 ## 1. Immutable Stable Baseline & Testing Lanes
 
-- **Never overwrite `../testing/post-release/0.2.0/`** (or any future published `<version>` under `../testing/post-release/`). That lane holds the read-only OCI build pulled directly from `ghcr.io/bang-raf/ryurust:<version>`.
+- **Never overwrite `../testing/post-release/0.2.0/`, `../testing/post-release/0.3.0/`, `../testing/post-release/0.4.0/`,** (or any future published `<version>` under `../testing/post-release/`). Those lanes hold the read-only OCI builds pulled directly from `ghcr.io/bang-raf/ryurust:<version>`.
 - Always stage unreleased local builds in `../testing/pre-release/<next-version>/` using:
   ```bash
   scripts/setup-local-testing.sh --build <next-version>
@@ -26,15 +26,15 @@ CI (`.github/workflows/ci.yml`) runs `scripts/verify-quality-gate.sh --ci` on ev
 3. Clean patch application of `integration/ryubing/ryurust-integration.patch` onto the pinned `integration/ryubing/BASE` commit (`Directory.Build.props`, `distribution/linux/Ryujinx.sh`, all `35+` new `Native*.cs` / diagnostic / launcher files, byte-for-byte parity with `bindings/csharp/*.cs`).
    - Always include new files and root build props when regenerating the patch:
      `git -C build/ryubing-src add -N Directory.Build.props distribution/ src/ && git -C build/ryubing-src diff -- Directory.Build.props distribution/ src/ > integration/ryubing/ryurust-integration.patch`.
-4. `scripts/check-exports.py` (`--libs-file integration/ryubing/ALL_LIBS`) passing all wired FFI symbols (`319/319` exports) on `target/release`.
+4. `scripts/check-exports.py` (`--libs-file integration/ryubing/ALL_LIBS`) passing all wired FFI symbols (`322/322` exports) on `target/release`.
 5. `RyurustBench` (`100%` parity across all 31 safe crates + `ryu-gameplay-fixes` + every crate in `ACTIVE_LIBS` achieving `speedup > 1.0x` against `.NET 10` C# in the same run).
 
 ## 3. Same-Run Counterbalanced Measurement Rule
 
 - Per [`CONTRIBUTING.md`](CONTRIBUTING.md), never add hardcoded "baseline" or "target" numbers to code or docs.
-- Measure **C# vs Rust** in the same `RyurustBench` execution (`C#1 -> Rs1 -> Rs2 -> C#2`), and verify end-to-end emulator non-regression against the published `0.2.0` stable build in the same ABBA session on isolated `--root-data-dir` profiles:
+- Measure **C# vs Rust** in the same `RyurustBench` execution (`C#1 -> Rs1 -> Rs2 -> C#2`), and verify end-to-end emulator non-regression against the published `0.3.0` stable build in the same ABBA session on isolated `--root-data-dir` profiles:
   ```bash
-  scripts/compare-against-stable.sh <candidate-version> <path-to-rom> --baseline 0.2.0 --frames 120
+  scripts/compare-against-stable.sh <candidate-version> <path-to-rom> --baseline 0.3.0 --frames 120
   ```
 - Any optimization must achieve `fallbacks=0`, zero timeouts, and zero `avgFps` regression beyond noise (`< 5%`), while preserving exact C# / GPU rendering parity.
 

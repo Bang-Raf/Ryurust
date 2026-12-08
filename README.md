@@ -21,8 +21,8 @@ when a library isn't present.
 | :--- | :--- |
 | Crates | 32 |
 | Tests | All workspace unit & parity tests passing (`cargo test --workspace`) |
-| .NET 10 Parity & Microbench | 31/31 safe crates passed parity (`RyurustBench`); 18 active in `ACTIVE_LIBS` after 9-game gameplay ablation tuning |
-| Wired into Ryubing | All 32 crates have C# wrappers (`bindings/csharp/`); 31 safe crates live-wired (`ryu-shader-transpiler` bench-only stub); **18** enabled by default (`RYURUST_MODE=optimal`) |
+| `.NET 10 Parity & Microbench` | 31/31 safe crates passed parity (`RyurustBench`); 19 active in `ACTIVE_LIBS` after 9-game gameplay ablation tuning |
+| Wired into Ryubing | All 32 crates have C# wrappers (`bindings/csharp/`); 31 safe crates live-wired (`ryu-shader-transpiler` bench-only stub); **19** enabled by default (`RYURUST_MODE=optimal`) |
 | Platforms | x86_64 Linux and Windows (the Windows build and test suite run in CI). AVX2 paths are chosen at runtime with scalar fallbacks. |
 | License | MIT |
 
@@ -38,13 +38,13 @@ when a library isn't present.
 | | `ryu-pixel-converter` | 16→32 bpp pixel format conversion ≥ 4 KiB (3.9–6.0x faster) | ● |
 | | `ryu-texture-matcher` | Texture-format compatibility check (0.36x vs C#; disabled by default) | ○ |
 | GPU | `ryu-gpu-gpfifo` | GPFIFO push-buffer method parser (6.35x micro; disabled by default) | ○ |
-| | `ryu-tegra-mme` | Maxwell Macro Execution Engine interpreter (0.40x; disabled by default) | ○ |
+| | `ryu-tegra-mme` | Maxwell Macro Execution Engine interpreter (MME HLE & FIFO loop) | ● |
 | | `ryu-maxwell-state` | `PipelineUid.Equals` (15.4x micro; `GetHashCode` stays in C#, disabled by default) | ○ |
 | | `ryu-gal-queue` | `CircularSpanPool` span queue (1.085x micro, regressed p99/1%Low in SMP; disabled by default) | ○ |
 | | `ryu-host1x-syncpoint` | Host1x syncpoint / fence sequencing (0.26x; disabled by default) | ○ |
 | | `ryu-buffer-diff` | Dirty-range detection for UBOs ≥ 4 KiB (19.1x at 64 KiB) | ● |
 | | `ryu-interval-tree` | Range-overlap AVL interval tree (1.47x on 500-node query) | ● |
-| | `ryu-vulkan-descriptors` | Descriptor-set dirty tracking (0.97x; disabled by default) | ○ |
+| | `ryu-vulkan-descriptors` | Descriptor-set template packer (8.75x at 10-seg; 0 calls in Switch at >=8-seg, disabled by default) | ○ |
 | Shaders | `ryu-shader-transpiler` | Maxwell shader → SPIR-V (**incomplete prototype, not live-wired**) | — |
 | | `ryu-shader-cache` | Shader disk-cache guest/host TOC validation & parsing (8.75x faster) | ● |
 | Video | `ryu-video-nvdec` | VP9 IDCT 4×4 / 16×16 transforms (2.3–5.1x faster) | ● |
@@ -110,8 +110,8 @@ It's an OCI artifact holding the release `.tar.xz` and its `.sha256`, not a
 runnable container image. Pull it with [ORAS](https://oras.land):
 
 ```bash
-oras pull ghcr.io/bang-raf/ryurust:0.3.0
-sha256sum -c ryurust-0.3.0-ryubing-1.3.352-linux_x64.tar.xz.sha256
+oras pull ghcr.io/bang-raf/ryurust:0.4.0
+sha256sum -c ryurust-0.4.0-ryubing-1.3.352-linux_x64.tar.xz.sha256
 ```
 
 ## Installation

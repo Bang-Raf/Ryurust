@@ -33,7 +33,7 @@ Each file belongs at the path shown below under `src/` in a Ryubing checkout:
 | `NativeShaderTranspiler.cs` | `Ryujinx.Graphics.Shader/` | `ryu-shader-transpiler` | off (incomplete SPIR-V prototype, not live-wired) |
 | `NativeStorageFs.cs` | `Ryujinx.HLE/FileSystem/` | `ryu-storage-fs` | **on** |
 | `NativeSurfaceFlingerQueue.cs` | `Ryujinx.HLE/HOS/Services/SurfaceFlinger/` | `ryu-surfaceflinger-queue` | off |
-| `NativeTegraMme.cs` | `Ryujinx.Graphics.Gpu/Engine/MME/` | `ryu-tegra-mme` | off |
+| `NativeTegraMme.cs` | `Ryujinx.Graphics.Gpu/Engine/MME/` | `ryu-tegra-mme` | **on** |
 | `NativeTegraSwizzle.cs` | `Ryujinx.Graphics.Texture/` | `ryu-tegra-swizzle` | **on** |
 | `NativeTextureAstc.cs` | `Ryujinx.Graphics.Texture/Astc/` | `ryu-texture-astc` | **on** |
 | `NativeTextureBcn.cs` | `Ryujinx.Graphics.Texture/` | `ryu-texture-bcn` | **on** |
@@ -53,7 +53,7 @@ at static-constructor time, probing the app directory, `lib/`,
 with `NativeLibrary.TryGetExport`, verifies the crate's `*_version()` export, and
 computes `IsAvailable` through `RyurustRuntime`:
 
-- **`RYURUST_MODE=optimal`** (default): enables the **18** libraries whose
+- **`RYURUST_MODE=optimal`** (default): enables the **19** libraries whose
   `DefaultOptimal` is `true` (matching `integration/ryubing/ACTIVE_LIBS`).
 - **`RYURUST_MODE=all`**: enables all **31** live-wired libraries present in
   `lib/` (build against `integration/ryubing/ALL_LIBS` to package all 31).
@@ -73,16 +73,16 @@ when first touched, and callers fall back automatically to original C# whenever
 
 - **31 safe crates** are wired into Ryubing call sites and passed `.NET 10`
   output-parity verification (`RyurustBench`: 31/31 parity `true`).
-- **18 libraries** are active in `ACTIVE_LIBS` (`DefaultOptimal = true`) after
+- **19 libraries** are active in `ACTIVE_LIBS` (`DefaultOptimal = true`) after
   microbenchmark and real-game ablation checks.
-- **13 wired libraries** stay `DefaultOptimal = false`: 8 because `.NET 10`
+- **12 wired libraries** stay `DefaultOptimal = false`: 7 because `.NET 10`
   microbenchmarks (`ryu-texture-matcher` 0.36x, `ryu-audio-mixer` 0.26x,
-  `ryu-audio-fx` 1.01x, `ryu-tegra-mme` 0.40x, `ryu-vulkan-descriptors` 0.97x,
-  `ryu-host1x-syncpoint` 0.26x, `ryu-kernel-sync` 0.77x) or real-game OpenGL
-  ablations (`ryu-gal-queue`) showed no net gain over C#, plus 5 per-call
-  FFI-bound libraries (`ryu-gpu-gpfifo`, `ryu-maxwell-state`, `ryu-video-vic`,
-  `ryu-kernel-scheduler`, `ryu-surfaceflinger-queue`) disabled in `v0.3.0`
-  after 9-game Vulkan ablations.
+  `ryu-audio-fx` 1.01x, `ryu-host1x-syncpoint` 0.26x, `ryu-kernel-sync` 0.77x),
+  Switch template-path zero-call audit (`ryu-vulkan-descriptors`, `0` calls at
+  `>= 8` segments), or real-game OpenGL ablations (`ryu-gal-queue`) showed no net
+  gain over C#, plus 5 per-call FFI-bound libraries (`ryu-gpu-gpfifo`,
+  `ryu-maxwell-state`, `ryu-video-vic`, `ryu-kernel-scheduler`,
+  `ryu-surfaceflinger-queue`) disabled in `v0.3.0` after 9-game Vulkan ablations.
 - **`ryu-shader-transpiler`** remains un-wired in live Vulkan (`DefaultOptimal = false`)
   because its SPIR-V emitter is an incomplete prototype (`docs/KNOWN_ISSUES.md`).
 

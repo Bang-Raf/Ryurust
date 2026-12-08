@@ -22,7 +22,7 @@ Ryurust doesn't fork the whole Ryubing repository. Instead:
   guarded by `IsAvailable` with the original C# code as fallback
   (`ryu-shader-transpiler` remains un-wired).
 - [`integration/ryubing/ACTIVE_LIBS`](../integration/ryubing/ACTIVE_LIBS)
-  lists the 18 verified optimal libraries built and shipped in `lib/` by
+  lists the 19 verified optimal libraries built and shipped in `lib/` by
   default (while [`integration/ryubing/ALL_LIBS`](../integration/ryubing/ALL_LIBS)
   lists all 31 safe wired libraries for `RYURUST_MODE=all` experimentation;
   regressive/neutral and prototype crates are excluded from release packages).
@@ -61,7 +61,7 @@ play games.
 
 ## Steps
 
-1. Make sure `main` is green: run the full non-regression gate (`scripts/verify-quality-gate.sh`, which checks `fmt`, `clippy`, `cargo test --workspace`, `cargo bench -- --test`, pristine `ryurust-integration.patch` application, `bindings/csharp` byte-sync, `check-exports.py`, and `.NET 10` `RyurustBench` parity + active speedup > `1.0x`), plus `scripts/compare-against-stable.sh <candidate> <rom> --baseline 0.2.0` when promoting from `pre-release` to stable.
+1. Make sure `main` is green: run the full non-regression gate (`scripts/verify-quality-gate.sh`, which checks `fmt`, `clippy`, `cargo test --workspace`, `cargo bench -- --test`, pristine `ryurust-integration.patch` application, `bindings/csharp` byte-sync, `check-exports.py`, and `.NET 10` `RyurustBench` parity + active speedup > `1.0x`), plus `scripts/compare-against-stable.sh <candidate> <rom> --baseline 0.3.0` when promoting from `pre-release` to stable.
 2. Bump `version` in the crates you changed, and update
    `docs/KNOWN_ISSUES.md` and `docs/BENCHMARKS.md` if needed.
 3. Build the release archive (or pass `--build` to `setup-local-testing.sh` in
