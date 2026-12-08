@@ -53,6 +53,8 @@ namespace RyurustBench
             RunNullDescriptorImageViewFallbackChecks(results);
             RunStorageImageBarrierAndMaxwellCacheChecks(results);
             RunFragmentDoWhileWatchdogChecks(results);
+            RunVulkanEdsAndPipelineSidecarChecks(results);
+            RunRc2PipelineAndDescriptorChecks(results);
         }
 
         private static void RunIntelPushDescriptorChecks(List<BenchCaseResult> results)
@@ -158,6 +160,7 @@ namespace RyurustBench
             var (readStall, dropStall) = SDL3HardwareDeviceSession.ComputeDrainPlan(7200, 480);
             var (readAudioOut1k, dropAudioOut1k) = SDL3HardwareDeviceSession.ComputeDrainPlan(4096, 1024, 1024);
             var (readAudioOut4k, dropAudioOut4k) = SDL3HardwareDeviceSession.ComputeDrainPlan(19200, 1024, 4800);
+            var (readMulti240, dropMulti240) = SDL3HardwareDeviceSession.ComputeDrainPlan(3840, 240, 240);
 
             int remainingAfterStall = 7200 - dropStall - readStall;
             bool planOk =
@@ -167,7 +170,38 @@ namespace RyurustBench
                 readStall == 480 &&
                 remainingAfterStall == SDL3HardwareDeviceSession.TargetBufferedFrames &&
                 readAudioOut1k == 1024 && dropAudioOut1k == 0 &&
-                readAudioOut4k == 1024 && dropAudioOut4k == 0;
+                readAudioOut4k == 1024 && dropAudioOut4k == 0 &&
+                readMulti240 == 240 && dropMulti240 == 0;
+
+            // Verify AudioDeviceSession frame-aware flush cap:
+            // - 1024-frame stereo streams (4096 B/buf) stop after 4 buffers (16384 B).
+            // - 240-frame stereo streams (960 B/buf) continue up to 16 buffers (15360 B) so PipeWire cannot starve them.
+            bool flushBudgetOk =
+                !AudioDeviceSession.ShouldFlushNextBuffer(1, 4, 16, 4UL * 4096UL) &&
+                AudioDeviceSession.ShouldFlushNextBuffer(1, 4, 16, 4UL * 960UL) &&
+                !AudioDeviceSession.ShouldFlushNextBuffer(1, 16, 16, 15UL * 960UL);
+
+            // Verify duplicate DataPointer aliasing resistance via SourceBuffer reference identity.
+            var aliasQueue = new ConcurrentQueue<SDL3AudioBuffer>();
+            var aliasBuf0 = new AudioBuffer { DataPointer = 0x8100_0000UL, DataSize = 960 };
+            var aliasBuf1 = new AudioBuffer { DataPointer = 0x8100_0000UL, DataSize = 960 };
+            aliasQueue.Enqueue(new SDL3AudioBuffer(aliasBuf0, aliasBuf0.DataPointer, 240));
+            aliasQueue.Enqueue(new SDL3AudioBuffer(aliasBuf1, aliasBuf1.DataPointer, 240));
+            ulong aliasPlayed = 0;
+            bool aliasNeedsUpdate = SDL3HardwareDeviceSession.AdvancePlayedBuffers(aliasQueue, 240, ref aliasPlayed);
+            bool aliasOk = aliasNeedsUpdate &&
+                aliasPlayed == 240 &&
+                aliasQueue.TryPeek(out SDL3AudioBuffer nextBuf) &&
+                !ReferenceEquals(nextBuf.SourceBuffer, aliasBuf0) &&
+                ReferenceEquals(nextBuf.SourceBuffer, aliasBuf1);
+
+            // Verify Optimal descriptor pack threshold rejects small 4-seg/4-buf updates while enabling large ones.
+            bool vkDescGateOk =
+                !DescriptorSetUpdater.ShouldUseNativeBufferPack(PipelineBase.UniformSetIndex, 4, 96, RyurustRuntime.RuntimeMode.Optimal) &&
+                !DescriptorSetUpdater.ShouldUseNativeBufferPack(PipelineBase.UniformSetIndex, 8, 192, RyurustRuntime.RuntimeMode.Optimal) &&
+                DescriptorSetUpdater.ShouldUseNativeBufferPack(PipelineBase.UniformSetIndex, 8, 384, RyurustRuntime.RuntimeMode.Optimal) &&
+                DescriptorSetUpdater.ShouldUseNativeBufferPack(PipelineBase.UniformSetIndex, 4, 96, RyurustRuntime.RuntimeMode.All) &&
+                !DescriptorSetUpdater.ShouldUseNativeBufferPack(PipelineBase.TextureSetIndex, 10, 512, RyurustRuntime.RuntimeMode.Optimal);
 
             const int bytesPerFrame = 4;
             const int packetFrames = (int)Ryujinx.Audio.Constants.TargetSampleCount; // 240 frames (5 ms)
@@ -213,12 +247,12 @@ namespace RyurustBench
 
             simOk &= ring.Length == 0 && queue.IsEmpty && playedSamples == totalEnqueuedSamples && drainTicks > 0;
 
-            bool pass = planOk && simOk;
+            bool pass = planOk && flushBudgetOk && aliasOk && vkDescGateOk && simOk;
             results.Add(new(
                 "ryu-gameplay-fixes",
                 "SDL3 FIFO & latency cap",
                 pass,
-                $"planOk={planOk} simOk={simOk} played={playedSamples}/{totalEnqueuedSamples}",
+                $"planOk={planOk} flushOk={flushBudgetOk} aliasOk={aliasOk} vkGate={vkDescGateOk} simOk={simOk} played={playedSamples}/{totalEnqueuedSamples}",
                 0,
                 0,
                 0,
@@ -1450,6 +1484,344 @@ namespace RyurustBench
                 "Fragment DoWhile watchdog",
                 pass,
                 $"fragOk={fragOk} (cap={SpirvGenerator.MaxFragmentDoWhileIterations},varsOk={frag.EntryVarsBeforeCf},nestedLoops={nestedFrag.LoopMerges},nestedCmps={nestedFrag.WatchdogCmps}) compOk={compOk} (cmp={comp.WatchdogCmps})",
+                0,
+                0,
+                0,
+                pass ? "keep" : "fail"));
+        }
+
+        private static void RunVulkanEdsAndPipelineSidecarChecks(List<BenchCaseResult> results)
+        {
+            PipelineState baseState = default;
+            baseState.Initialize();
+            baseState.Topology = Silk.NET.Vulkan.PrimitiveTopology.TriangleList;
+            baseState.ColorAttachmentMask = 0b0000_0101;
+            baseState.HasDepthStencil = true;
+            baseState.ColorBlendAttachmentStateCount = 3;
+            baseState.Internal.AttachmentFormats[0] = Silk.NET.Vulkan.Format.R8G8B8A8Unorm;
+            baseState.Internal.AttachmentFormats[1] = Silk.NET.Vulkan.Format.R16G16B16A16Sfloat;
+            baseState.Internal.AttachmentFormats[2] = Silk.NET.Vulkan.Format.D24UnormS8Uint;
+
+            PipelineState mutatedEds = baseState;
+            mutatedEds.CullMode = Silk.NET.Vulkan.CullModeFlags.BackBit;
+            mutatedEds.FrontFace = Silk.NET.Vulkan.FrontFace.Clockwise;
+            mutatedEds.DepthTestEnable = true;
+            mutatedEds.DepthWriteEnable = true;
+            mutatedEds.DepthCompareOp = Silk.NET.Vulkan.CompareOp.LessOrEqual;
+            mutatedEds.StencilTestEnable = true;
+            mutatedEds.StencilFrontFailOp = Silk.NET.Vulkan.StencilOp.Replace;
+            mutatedEds.StencilFrontPassOp = Silk.NET.Vulkan.StencilOp.IncrementAndClamp;
+            mutatedEds.StencilFrontDepthFailOp = Silk.NET.Vulkan.StencilOp.DecrementAndWrap;
+            mutatedEds.StencilFrontCompareOp = Silk.NET.Vulkan.CompareOp.NotEqual;
+            mutatedEds.StencilBackFailOp = Silk.NET.Vulkan.StencilOp.Invert;
+            mutatedEds.StencilBackPassOp = Silk.NET.Vulkan.StencilOp.Zero;
+            mutatedEds.StencilBackDepthFailOp = Silk.NET.Vulkan.StencilOp.DecrementAndClamp;
+            mutatedEds.StencilBackCompareOp = Silk.NET.Vulkan.CompareOp.Greater;
+            mutatedEds.DepthBiasEnable = true;
+            mutatedEds.RasterizerDiscardEnable = true;
+
+            PipelineUid baseCanon = baseState.GetCanonicalUid(useEds1: true, useEds2: true);
+            PipelineUid mutatedCanon = mutatedEds.GetCanonicalUid(useEds1: true, useEds2: true);
+            bool eds12CollapsedOk = baseCanon.Equals(ref mutatedCanon) && baseCanon.GetHashCode() == mutatedCanon.GetHashCode();
+
+            PipelineState mutatedBias = baseState;
+            mutatedBias.DepthBiasEnable = true;
+            PipelineState mutatedDiscard = baseState;
+            mutatedDiscard.RasterizerDiscardEnable = true;
+            PipelineUid baseNoEds2 = baseState.GetCanonicalUid(useEds1: true, useEds2: false);
+            PipelineUid biasNoEds2 = mutatedBias.GetCanonicalUid(useEds1: true, useEds2: false);
+            PipelineUid discardNoEds2 = mutatedDiscard.GetCanonicalUid(useEds1: true, useEds2: false);
+            bool eds2GateOk = !baseNoEds2.Equals(ref biasNoEds2) && !baseNoEds2.Equals(ref discardNoEds2);
+
+            PipelineState diffTopo = baseState;
+            diffTopo.Topology = Silk.NET.Vulkan.PrimitiveTopology.TriangleStrip;
+            PipelineState diffRestart = baseState;
+            diffRestart.PrimitiveRestartEnable = true;
+            PipelineState diffClamp = baseState;
+            diffClamp.DepthClampEnable = true;
+            PipelineState diffLogicOp = baseState;
+            diffLogicOp.LogicOpEnable = true;
+            PipelineState diffHasDs = baseState;
+            diffHasDs.HasDepthStencil = false;
+            PipelineState diffColorMask = baseState;
+            diffColorMask.ColorAttachmentMask = 0b0000_0011;
+            PipelineState diffBlend = baseState;
+            diffBlend.Internal.ColorBlendAttachmentState[0].BlendEnable = true;
+            PipelineState diffFmt = baseState;
+            diffFmt.Internal.AttachmentFormats[0] = Silk.NET.Vulkan.Format.B8G8R8A8Unorm;
+
+            PipelineUid uTopo = diffTopo.GetCanonicalUid(true, true);
+            PipelineUid uRestart = diffRestart.GetCanonicalUid(true, true);
+            PipelineUid uClamp = diffClamp.GetCanonicalUid(true, true);
+            PipelineUid uLogic = diffLogicOp.GetCanonicalUid(true, true);
+            PipelineUid uHasDs = diffHasDs.GetCanonicalUid(true, true);
+            PipelineUid uMask = diffColorMask.GetCanonicalUid(true, true);
+            PipelineUid uBlend = diffBlend.GetCanonicalUid(true, true);
+            PipelineUid uFmt = diffFmt.GetCanonicalUid(true, true);
+            bool nonEdsDistinctOk =
+                !baseCanon.Equals(ref uTopo) &&
+                !baseCanon.Equals(ref uRestart) &&
+                !baseCanon.Equals(ref uClamp) &&
+                !baseCanon.Equals(ref uLogic) &&
+                !baseCanon.Equals(ref uHasDs) &&
+                !baseCanon.Equals(ref uMask) &&
+                !baseCanon.Equals(ref uBlend) &&
+                !baseCanon.Equals(ref uFmt);
+
+            byte[] uuid = new byte[16];
+            for (int i = 0; i < uuid.Length; i++)
+            {
+                uuid[i] = (byte)(0xA0 + i);
+            }
+
+            byte[] vkHeaderBlob = new byte[48];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(vkHeaderBlob.AsSpan(0, 4), 32u);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(vkHeaderBlob.AsSpan(4, 4), 1u);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(vkHeaderBlob.AsSpan(8, 4), 0x8086u);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(vkHeaderBlob.AsSpan(12, 4), 0x64A0u);
+            uuid.CopyTo(vkHeaderBlob, 16);
+
+            byte[] badVersionBlob = (byte[])vkHeaderBlob.Clone();
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(badVersionBlob.AsSpan(4, 4), 2u);
+            byte[] badUuidBlob = (byte[])vkHeaderBlob.Clone();
+            badUuidBlob[21] ^= 0xFF;
+            byte[] badHeaderLenBlob = (byte[])vkHeaderBlob.Clone();
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(badHeaderLenBlob.AsSpan(0, 4), 64u);
+
+            bool vkHeaderOk =
+                VulkanPipelineDiskCache.IsValidVkPipelineCacheHeader(vkHeaderBlob, 0x8086u, 0x64A0u, uuid) &&
+                !VulkanPipelineDiskCache.IsValidVkPipelineCacheHeader(vkHeaderBlob.AsSpan(0, 31), 0x8086u, 0x64A0u, uuid) &&
+                !VulkanPipelineDiskCache.IsValidVkPipelineCacheHeader(badVersionBlob, 0x8086u, 0x64A0u, uuid) &&
+                !VulkanPipelineDiskCache.IsValidVkPipelineCacheHeader(vkHeaderBlob, 0x10DEu, 0x64A0u, uuid) &&
+                !VulkanPipelineDiskCache.IsValidVkPipelineCacheHeader(vkHeaderBlob, 0x8086u, 0x6400u, uuid) &&
+                !VulkanPipelineDiskCache.IsValidVkPipelineCacheHeader(badUuidBlob, 0x8086u, 0x64A0u, uuid) &&
+                !VulkanPipelineDiskCache.IsValidVkPipelineCacheHeader(badHeaderLenBlob, 0x8086u, 0x64A0u, uuid);
+
+            byte[] emptyVariantsBlob = VulkanPipelineDiskCache.SerializeVariants(ReadOnlySpan<PipelineVariantRecord>.Empty, 3u, 0x8086u, 0x64A0u);
+            bool emptyRoundTripOk =
+                VulkanPipelineDiskCache.TryDeserializeVariants(emptyVariantsBlob, 3u, 0x8086u, 0x64A0u, out PipelineVariantRecord[] emptyOut) &&
+                emptyOut.Length == 0;
+
+            PipelineVariantRecord[] recs =
+            [
+                new PipelineVariantRecord { ProgramHash = new Hash128(0x1122334455667788UL, 0x99AABBCCDDEEFF00UL), CanonicalUid = baseCanon },
+                new PipelineVariantRecord { ProgramHash = new Hash128(0x0102030405060708UL, 0x1020304050607080UL), CanonicalUid = uTopo },
+                new PipelineVariantRecord { ProgramHash = new Hash128(0xFFEEDDCCBBAA9988UL, 0x7766554433221100UL), CanonicalUid = uBlend },
+            ];
+
+            byte[] variantsBlob = VulkanPipelineDiskCache.SerializeVariants(recs, 3u, 0x8086u, 0x64A0u);
+            bool roundTripOk =
+                VulkanPipelineDiskCache.TryDeserializeVariants(variantsBlob, 3u, 0x8086u, 0x64A0u, out PipelineVariantRecord[] decoded) &&
+                decoded.Length == recs.Length;
+
+            if (roundTripOk)
+            {
+                for (int i = 0; i < recs.Length; i++)
+                {
+                    PipelineUid expectedUid = recs[i].CanonicalUid;
+                    if (decoded[i].ProgramHash != recs[i].ProgramHash || !decoded[i].CanonicalUid.Equals(ref expectedUid))
+                    {
+                        roundTripOk = false;
+                        break;
+                    }
+                }
+            }
+
+            byte[] corruptedVariants = (byte[])variantsBlob.Clone();
+            corruptedVariants[corruptedVariants.Length - 1] ^= 0x01;
+            PipelineState badAttrCountState = baseState;
+            badAttrCountState.VertexAttributeDescriptionsCount = 40;
+            byte[] badAttrBlob = VulkanPipelineDiskCache.SerializeVariants(
+                [new PipelineVariantRecord { ProgramHash = new Hash128(1UL, 2UL), CanonicalUid = badAttrCountState.GetCanonicalUid(true, true) }],
+                3u,
+                0x8086u,
+                0x64A0u);
+
+            bool rejectCorruptOrMismatchOk =
+                !VulkanPipelineDiskCache.TryDeserializeVariants(corruptedVariants, 3u, 0x8086u, 0x64A0u, out _) &&
+                !VulkanPipelineDiskCache.TryDeserializeVariants(variantsBlob, 1u, 0x8086u, 0x64A0u, out _) &&
+                !VulkanPipelineDiskCache.TryDeserializeVariants(variantsBlob, 3u, 0x1002u, 0x64A0u, out _) &&
+                !VulkanPipelineDiskCache.TryDeserializeVariants(variantsBlob.AsSpan(0, variantsBlob.Length - 8), 3u, 0x8086u, 0x64A0u, out _) &&
+                !VulkanPipelineDiskCache.TryDeserializeVariants(badAttrBlob, 3u, 0x8086u, 0x64A0u, out _);
+
+            CompatRenderPassKey rpBase = new(in baseCanon);
+            CompatRenderPassKey rpMutated = new(in mutatedCanon);
+            CompatRenderPassKey rpDiffMask = new(in uMask);
+            bool compatRpKeyOk =
+                rpBase.Equals(rpMutated) &&
+                rpBase.GetHashCode() == rpMutated.GetHashCode() &&
+                !rpBase.Equals(rpDiffMask);
+
+            Hash128 glslHashA = VulkanPipelineDiskCache.ComputeProgramHash([new ShaderSource("void main(){gl_FragColor=vec4(1);}", ShaderStage.Fragment, TargetLanguage.Glsl)]);
+            Hash128 glslHashB = VulkanPipelineDiskCache.ComputeProgramHash([new ShaderSource("void main(){gl_FragColor=vec4(0);}", ShaderStage.Fragment, TargetLanguage.Glsl)]);
+            Hash128 spirvHashA = VulkanPipelineDiskCache.ComputeProgramHash([new ShaderSource([1, 2, 3, 4], ShaderStage.Fragment, TargetLanguage.Spirv)]);
+            bool progHashOk = glslHashA != default && glslHashA != glslHashB && glslHashA != spirvHashA;
+
+            PipelineState strideA = baseState;
+            strideA.Internal.VertexBindingDescriptions[0] = new(0, 0, Silk.NET.Vulkan.VertexInputRate.Vertex);
+            strideA.Internal.VertexBindingDescriptions[1] = new(1, 16, Silk.NET.Vulkan.VertexInputRate.Vertex);
+            strideA.VertexBindingDescriptionsCount = 2;
+            PipelineState strideB = strideA;
+            strideB.Internal.VertexBindingDescriptions[1] = new(1, 32, Silk.NET.Vulkan.VertexInputRate.Vertex);
+            PipelineUid uStrideDynA = strideA.GetCanonicalUid(true, true, useDynamicStride: true);
+            PipelineUid uStrideDynB = strideB.GetCanonicalUid(true, true, useDynamicStride: true);
+            PipelineUid uStrideStaticA = strideA.GetCanonicalUid(true, true, useDynamicStride: false);
+            PipelineUid uStrideStaticB = strideB.GetCanonicalUid(true, true, useDynamicStride: false);
+            bool dynStrideOk =
+                uStrideDynA.Equals(ref uStrideDynB) &&
+                uStrideDynA.GetHashCode() == uStrideDynB.GetHashCode() &&
+                !uStrideStaticA.Equals(ref uStrideStaticB) &&
+                VulkanPipelineDiskCache.GetEdsFlags(true, true, true) == 7u;
+
+            bool pass = eds12CollapsedOk && eds2GateOk && nonEdsDistinctOk && vkHeaderOk && emptyRoundTripOk && roundTripOk && rejectCorruptOrMismatchOk && compatRpKeyOk && progHashOk && dynStrideOk;
+            results.Add(new(
+                "ryu-gameplay-fixes",
+                "Vulkan EDS & pipeline sidecar",
+                pass,
+                $"eds12={eds12CollapsedOk} eds2Gate={eds2GateOk} nonEds={nonEdsDistinctOk} vkHdr={vkHeaderOk} emptyRT={emptyRoundTripOk} rt={roundTripOk} reject={rejectCorruptOrMismatchOk} rpKey={compatRpKeyOk} progHash={progHashOk} dynStride={dynStrideOk}",
+                0,
+                0,
+                0,
+                pass ? "keep" : "fail"));
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TriUint12
+        {
+            public uint A;
+            public uint B;
+            public uint C;
+        }
+
+        private static void RunRc2PipelineAndDescriptorChecks(List<BenchCaseResult> results)
+        {
+            // 1. Verify division-free DescriptorSetTemplateWriter.Push<T> across 24B, 8B, and 12B element sizes.
+            NativeVulkanDescriptors.NativeDescriptorBufferInfo[] bufs =
+            [
+                new() { BufferHandle = 0x1111_2222_3333_4444UL, Offset = 256UL, Range = 1024UL },
+                new() { BufferHandle = 0x5555_6666_7777_8888UL, Offset = 512UL, Range = 2048UL },
+            ];
+            ulong[] scalars = [0x0102_0304_0506_0708UL, 0x1112_1314_1516_1718UL, 0x2122_2324_2526_2728UL];
+            TriUint12[] oddStructs =
+            [
+                new() { A = 0x10203040u, B = 0x50607080u, C = 0x90A0B0C0u },
+                new() { A = 0xCAFEBABEu, B = 0xDEADBEEFu, C = 0x13572468u },
+            ];
+
+            byte[] packed = new byte[(bufs.Length * 24) + (scalars.Length * 8) + (oddStructs.Length * 12)];
+            var writer = new DescriptorSetTemplateWriter(packed);
+            writer.Push<NativeVulkanDescriptors.NativeDescriptorBufferInfo>(bufs);
+            writer.Push<ulong>(scalars);
+            writer.Push<TriUint12>(oddStructs);
+
+            byte[] expected = new byte[packed.Length];
+            int off = 0;
+            MemoryMarshal.AsBytes(bufs.AsSpan()).CopyTo(expected.AsSpan(off));
+            off += bufs.Length * 24;
+            MemoryMarshal.AsBytes(scalars.AsSpan()).CopyTo(expected.AsSpan(off));
+            off += scalars.Length * 8;
+            MemoryMarshal.AsBytes(oddStructs.AsSpan()).CopyTo(expected.AsSpan(off));
+            bool pushExactOk = packed.AsSpan().SequenceEqual(expected);
+
+            // 2. Verify GPL unified-memory caps and ShouldEnableGpl env parsing.
+            var (sharedSimple, sharedShader) = VulkanGplLibraryCache.GetLibraryCaps(isSharedMemory: true);
+            var (dedSimple, dedShader) = VulkanGplLibraryCache.GetLibraryCaps(isSharedMemory: false);
+            bool gplCapsOk = sharedSimple == 256 && sharedShader == 256 && dedSimple == 2048 && dedShader == 4096;
+            bool gplEnvOk =
+                VulkanGplLibraryCache.ShouldEnableGpl("1", supportsGpl: true, isMoltenVk: false, defaultEnabled: false) &&
+                !VulkanGplLibraryCache.ShouldEnableGpl("0", supportsGpl: true, isMoltenVk: false, defaultEnabled: true) &&
+                !VulkanGplLibraryCache.ShouldEnableGpl(null, supportsGpl: true, isMoltenVk: false, defaultEnabled: false) &&
+                VulkanGplLibraryCache.ShouldEnableGpl(null, supportsGpl: true, isMoltenVk: false, defaultEnabled: true) &&
+                !VulkanGplLibraryCache.ShouldEnableGpl("1", supportsGpl: true, isMoltenVk: true, defaultEnabled: true) &&
+                !VulkanGplLibraryCache.ShouldEnableGpl("1", supportsGpl: false, isMoltenVk: false, defaultEnabled: true);
+
+            // 3. Verify null-handle / disabled-mode guards never dereference null unmanaged function pointers.
+            NativeMaxwellState.MapRegister(IntPtr.Zero, 0x100, 1);
+            NativeMaxwellState.MapRange(IntPtr.Zero, 0, 64, 1);
+            NativeMaxwellState.SetDirty(IntPtr.Zero, 0x100);
+            NativeMaxwellState.ForceDirty(IntPtr.Zero, 1);
+            NativeMaxwellState.SetAllDirty(IntPtr.Zero);
+            NativeMaxwellState.ClearDirty(IntPtr.Zero, ulong.MaxValue);
+            Span<uint> dirtyOut = stackalloc uint[4];
+            bool nullGuardOk =
+                NativeMaxwellState.GetDirtyMask(IntPtr.Zero) == 0 &&
+                NativeMaxwellState.ScanChanges(IntPtr.Zero, expected, packed) == 0 &&
+                NativeMaxwellState.CollectDirty(IntPtr.Zero, ulong.MaxValue, dirtyOut) == 0;
+
+            Ryujinx.HLE.HOS.Kernel.Threading.NativeKernelScheduler.Schedule(IntPtr.Zero, 32, 0, 1);
+            nullGuardOk &= !Ryujinx.HLE.HOS.Kernel.Threading.NativeKernelScheduler.HasScheduled(IntPtr.Zero, 0) &&
+                           Ryujinx.HLE.HOS.Kernel.Threading.NativeKernelScheduler.FirstScheduled(IntPtr.Zero, 0) == 0;
+            Ryujinx.HLE.HOS.Kernel.Threading.NativeKernelSync.UnsyncClear(IntPtr.Zero);
+            nullGuardOk &= !Ryujinx.HLE.HOS.Kernel.Threading.NativeKernelSync.UnsyncRemoveWaiter(IntPtr.Zero, 0x1000, 1) &&
+                           Ryujinx.HLE.HOS.Kernel.Threading.NativeKernelSync.UnsyncGetWaiterCount(IntPtr.Zero, 0x1000) == 0;
+            nullGuardOk &= Ryujinx.Graphics.GAL.Multithreading.NativeGalQueue.SpscPendingCount(IntPtr.Zero) == 0 &&
+                           Ryujinx.Graphics.GAL.Multithreading.NativeGalQueue.SpscRelease(IntPtr.Zero) == -1;
+
+            // 4. Simulate 3 concurrent audio sessions (1024 + 240 + 1024 frames, matching Pikmin 4 / Another Eden)
+            // across periodic 150ms host callback stalls with 0 lost or aliased buffers.
+            int[] streamFrames = [1024, 240, 1024];
+            bool multiAudioOk = true;
+            for (int sIdx = 0; sIdx < streamFrames.Length; sIdx++)
+            {
+                int pktFrames = streamFrames[sIdx];
+                byte[] pktBytes = new byte[pktFrames * 4];
+                var ring = new DynamicRingBuffer();
+                var q = new ConcurrentQueue<SDL3AudioBuffer>();
+                ulong played = 0;
+                ulong produced = 0;
+
+                for (int tick = 0; tick < 300; tick++)
+                {
+                    uint queuedCount = (uint)q.Count;
+                    ulong queuedBytes = (ulong)ring.Length;
+                    if (AudioDeviceSession.ShouldFlushNextBuffer(1, queuedCount, 16, queuedBytes))
+                    {
+                        var buf = new AudioBuffer { DataPointer = 0x9000_0000UL + (ulong)(tick & 1) * 0x1000UL, DataSize = (ulong)pktBytes.Length };
+                        ring.Write(pktBytes, 0, pktBytes.Length);
+                        q.Enqueue(new SDL3AudioBuffer(buf, buf.DataPointer, (ulong)pktFrames));
+                        produced += (ulong)pktFrames;
+                    }
+
+                    // 150ms stall window around tick 100..129, otherwise drain 480-frame Quantum
+                    if (tick < 100 || tick >= 130)
+                    {
+                        int bufferedFrames = ring.Length / 4;
+                        var (readF, dropF) = SDL3HardwareDeviceSession.ComputeDrainPlan(bufferedFrames, 480, pktFrames);
+                        if (dropF > 0)
+                        {
+                            ring.Clear(dropF * 4);
+                        }
+                        if (readF > 0)
+                        {
+                            byte[] tmp = new byte[readF * 4];
+                            multiAudioOk &= ring.Read(tmp, 0, tmp.Length) == tmp.Length;
+                        }
+                        SDL3HardwareDeviceSession.AdvancePlayedBuffers(q, (ulong)(readF + dropF), ref played);
+                    }
+                }
+
+                int tailGuard = 0;
+                while (ring.Length > 0 && tailGuard++ < 100)
+                {
+                    var (readF, dropF) = SDL3HardwareDeviceSession.ComputeDrainPlan(ring.Length / 4, 480, pktFrames);
+                    if (dropF > 0) ring.Clear(dropF * 4);
+                    if (readF > 0)
+                    {
+                        byte[] tmp = new byte[readF * 4];
+                        multiAudioOk &= ring.Read(tmp, 0, tmp.Length) == tmp.Length;
+                    }
+                    SDL3HardwareDeviceSession.AdvancePlayedBuffers(q, (ulong)(readF + dropF), ref played);
+                }
+
+                multiAudioOk &= ring.Length == 0 && q.IsEmpty && played == produced && produced > 0;
+            }
+
+            bool pass = pushExactOk && gplCapsOk && gplEnvOk && nullGuardOk && multiAudioOk;
+            results.Add(new(
+                "ryu-gameplay-fixes",
+                "RC2 Push<T>, GPL & 3-stream audio",
+                pass,
+                $"push={pushExactOk} gplCaps={gplCapsOk} gplEnv={gplEnvOk} nullGuard={nullGuardOk} multiAudio={multiAudioOk}",
                 0,
                 0,
                 0,

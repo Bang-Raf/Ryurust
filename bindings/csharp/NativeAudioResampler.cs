@@ -4,9 +4,30 @@ using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace Ryujinx.Audio.Renderer.Dsp
 {
+    [StructLayout(LayoutKind.Sequential, Size = 64)]
+    public unsafe struct RyuAdpcmVoiceJob
+    {
+        public uint AdpcmOffset;
+        public uint AdpcmLen;
+        public uint CoeffOffset;
+        public uint CoeffCount;
+        public uint InitialNibbles;
+        public int SampleCountToDecode;
+        public float SampleRateRatio;
+        public float Fraction;
+        public int OutDecoded;
+        public ushort OutputBufferIndex;
+        public byte SrcQuality;
+        public byte PitchLen;
+        public fixed short Pitch[8];
+        public AdpcmLoopContext LoopContext;
+        public ushort Pad;
+    }
+
     public static unsafe class NativeAudioResampler
     {
         private const string LibraryName = "ryu_audio_resampler";
@@ -17,8 +38,10 @@ namespace Ryujinx.Audio.Renderer.Dsp
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nuint, nuint> _adpcmGetDataSize;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, nuint, short*, nuint, float, float*, int, byte, int> _resample;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<short*, nuint, byte*, nuint, int, int, int, int, short*, nuint, AdpcmLoopContext*, int> _adpcmDecode;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, nuint, nuint, byte*, nuint, RyuAdpcmVoiceJob*, nuint, int> _adpcmDecodeAndResampleBatch;
 
         private static readonly bool _loaded;
+        private static readonly bool _supportsVoiceBatch;
         private static readonly bool _isAvailable;
         private static readonly int _runtimeId;
         private static string _loadedFrom;
@@ -27,6 +50,7 @@ namespace Ryujinx.Audio.Renderer.Dsp
 
         public static bool IsLoaded => _loaded;
         public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
+        public static bool CanBatchVoices => _supportsVoiceBatch && IsAvailable;
 
         static NativeAudioResampler()
         {
@@ -47,12 +71,18 @@ namespace Ryujinx.Audio.Renderer.Dsp
                         version = _version();
                     }
 
+                    if (version >= 0x00010001 && NativeLibrary.TryGetExport(handle, "ryu_adpcm_decode_and_resample_batch", out IntPtr batchPtr))
+                    {
+                        _adpcmDecodeAndResampleBatch = (delegate* unmanaged[Cdecl, SuppressGCTransition]<float*, nuint, nuint, byte*, nuint, RyuAdpcmVoiceJob*, nuint, int>)batchPtr;
+                    }
+
                     _loaded = _version != null
                         && _adpcmGetNibbles != null
                         && _adpcmGetDataSize != null
                         && _resample != null
                         && _adpcmDecode != null
                         && version >= 0x00010000;
+                    _supportsVoiceBatch = _loaded && _adpcmDecodeAndResampleBatch != null && version >= 0x00010001;
                 }
             }
             catch (Exception e)
@@ -132,6 +162,34 @@ namespace Ryujinx.Audio.Renderer.Dsp
                 }
             }
             return false;
+        }
+
+        public static bool TryDecodeAndResampleBatch(
+            Span<float> mixBuffers,
+            int bufferCount,
+            int sampleCount,
+            ReadOnlySpan<byte> stagingBytes,
+            Span<RyuAdpcmVoiceJob> jobs)
+        {
+            if (!CanBatchVoices || mixBuffers.IsEmpty || stagingBytes.IsEmpty || jobs.IsEmpty)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (float* pMix = mixBuffers)
+            fixed (byte* pStage = stagingBytes)
+            fixed (RyuAdpcmVoiceJob* pJobs = jobs)
+            {
+                return _adpcmDecodeAndResampleBatch(
+                    pMix,
+                    (nuint)bufferCount,
+                    (nuint)sampleCount,
+                    pStage,
+                    (nuint)stagingBytes.Length,
+                    pJobs,
+                    (nuint)jobs.Length) == 0;
+            }
         }
     }
 }

@@ -561,6 +561,9 @@ version = "0.3.0"
 [[package]]
 name = "ryu-tegra-mme"
 version = "0.3.0"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu-tegra-swizzle"

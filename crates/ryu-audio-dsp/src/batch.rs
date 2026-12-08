@@ -52,6 +52,17 @@ pub struct DspCommandEntry {
     pub last_sample_index: u32, // Index into last_samples array, or u32::MAX
 }
 
+const _: () = {
+    assert!(std::mem::size_of::<DspCommandEntry>() == 48);
+    assert!(std::mem::align_of::<DspCommandEntry>() == 4);
+    assert!(std::mem::offset_of!(DspCommandEntry, opcode) == 0);
+    assert!(std::mem::offset_of!(DspCommandEntry, filter_param) == 16);
+    assert!(std::mem::offset_of!(DspCommandEntry, state_index) == 40);
+    assert!(std::mem::offset_of!(DspCommandEntry, last_sample_index) == 44);
+    assert!(std::mem::size_of::<BiquadFilterParameter>() == 24);
+    assert!(std::mem::size_of::<BiquadFilterState>() == 32);
+};
+
 impl Default for DspCommandEntry {
     fn default() -> Self {
         Self {

@@ -109,16 +109,48 @@ namespace Ryujinx.Common
 
         public static IntPtr CreateTracker() => IsAvailable ? _create() : IntPtr.Zero;
         public static void DestroyTracker(IntPtr handle) { if (handle != IntPtr.Zero && _destroy != null) _destroy(handle); }
-        public static void MapRegister(IntPtr handle, uint regOffset, byte groupIndex) => _mapReg(handle, regOffset, groupIndex);
-        public static void MapRange(IntPtr handle, uint startOffset, uint sizeBytes, byte groupIndex) => _mapRange(handle, startOffset, sizeBytes, groupIndex);
-        public static void SetDirty(IntPtr handle, uint regOffset) => _setDirty(handle, regOffset);
-        public static void SetDirtyBatch(IntPtr handle, ReadOnlySpan<uint> offsets) { fixed (uint* p = offsets) _setDirtyBatch(handle, p, (nuint)offsets.Length); }
-        public static void ForceDirty(IntPtr handle, byte groupIndex) => _forceDirty(handle, groupIndex);
-        public static void SetAllDirty(IntPtr handle) => _setAllDirty(handle);
-        public static ulong GetDirtyMask(IntPtr handle) => _getDirtyMask(handle);
+
+        public static void MapRegister(IntPtr handle, uint regOffset, byte groupIndex)
+        {
+            if (handle == IntPtr.Zero || !IsAvailable) return;
+            _mapReg(handle, regOffset, groupIndex);
+        }
+
+        public static void MapRange(IntPtr handle, uint startOffset, uint sizeBytes, byte groupIndex)
+        {
+            if (handle == IntPtr.Zero || !IsAvailable) return;
+            _mapRange(handle, startOffset, sizeBytes, groupIndex);
+        }
+
+        public static void SetDirty(IntPtr handle, uint regOffset)
+        {
+            if (handle == IntPtr.Zero || !IsAvailable) return;
+            _setDirty(handle, regOffset);
+        }
+
+        public static void SetDirtyBatch(IntPtr handle, ReadOnlySpan<uint> offsets)
+        {
+            if (handle == IntPtr.Zero || !IsAvailable || offsets.IsEmpty) return;
+            fixed (uint* p = offsets) _setDirtyBatch(handle, p, (nuint)offsets.Length);
+        }
+
+        public static void ForceDirty(IntPtr handle, byte groupIndex)
+        {
+            if (handle == IntPtr.Zero || !IsAvailable) return;
+            _forceDirty(handle, groupIndex);
+        }
+
+        public static void SetAllDirty(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero || !IsAvailable) return;
+            _setAllDirty(handle);
+        }
+
+        public static ulong GetDirtyMask(IntPtr handle) => (handle != IntPtr.Zero && IsAvailable) ? _getDirtyMask(handle) : 0;
 
         public static ulong ScanChanges(IntPtr handle, ReadOnlySpan<byte> current, ReadOnlySpan<byte> shadow)
         {
+            if (handle == IntPtr.Zero || !IsAvailable) return 0;
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             int len = Math.Min(current.Length, shadow.Length);
             fixed (byte* pCur = current)
@@ -130,13 +162,18 @@ namespace Ryujinx.Common
 
         public static int CollectDirty(IntPtr handle, ulong checkMask, Span<uint> outGroups)
         {
+            if (handle == IntPtr.Zero || !IsAvailable || outGroups.IsEmpty) return 0;
             fixed (uint* pOut = outGroups)
             {
                 return (int)_collectDirty(handle, checkMask, pOut, (nuint)outGroups.Length);
             }
         }
 
-        public static void ClearDirty(IntPtr handle, ulong mask) => _clearDirty(handle, mask);
+        public static void ClearDirty(IntPtr handle, ulong mask)
+        {
+            if (handle == IntPtr.Zero || !IsAvailable) return;
+            _clearDirty(handle, mask);
+        }
 
         public static ulong PipelineHash64(ReadOnlySpan<byte> data)
         {

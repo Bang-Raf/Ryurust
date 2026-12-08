@@ -304,13 +304,19 @@ impl RyuDescriptorState {
     ) -> usize {
         let source_slice = match set_type {
             SET_UNIFORM => {
-                if binding + count > MAX_UNIFORM_BUFFER_BINDINGS {
+                if binding
+                    .checked_add(count)
+                    .is_none_or(|e| e > MAX_UNIFORM_BUFFER_BINDINGS)
+                {
                     return 0;
                 }
                 &self.uniform_buffers[binding..binding + count]
             }
             SET_STORAGE => {
-                if binding + count > MAX_STORAGE_BUFFER_BINDINGS {
+                if binding
+                    .checked_add(count)
+                    .is_none_or(|e| e > MAX_STORAGE_BUFFER_BINDINGS)
+                {
                     return 0;
                 }
                 &self.storage_buffers[binding..binding + count]
@@ -318,7 +324,10 @@ impl RyuDescriptorState {
             _ => return 0,
         };
 
-        let bytes_needed = count * std::mem::size_of::<RyuDescriptorBufferInfo>();
+        let Some(bytes_needed) = count.checked_mul(std::mem::size_of::<RyuDescriptorBufferInfo>())
+        else {
+            return 0;
+        };
         if out_buf.len() < bytes_needed {
             return 0;
         }

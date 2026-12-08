@@ -44,6 +44,20 @@ fn get_high_parameters(ratio: f32) -> &'static [f32; 1024] {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn simd_max_advance(frac: f32, n: usize, ratio: f32) -> Option<usize> {
+    if !frac.is_finite() || !ratio.is_finite() || frac < 0.0 || ratio < 0.0 {
+        return None;
+    }
+    let adv = (frac as f64) + (n as f64) * (ratio as f64);
+    let max_safe = (isize::MAX as usize / 2) as f64;
+    if !adv.is_finite() || adv < 0.0 || adv > max_safe {
+        return None;
+    }
+    (adv.ceil() as usize).checked_add(8)
+}
+
 /// Resamples 16-bit PCM input to 32-bit floating point output using 4-tap polyphase sinc filter.
 pub fn resample_default(
     output: &mut [f32],
@@ -60,27 +74,41 @@ pub fn resample_default(
 
     let mut input_idx = 0usize;
     let mut frac = *fraction;
+    if !frac.is_finite() || !ratio.is_finite() || frac < 0.0 || ratio <= 0.0 {
+        return;
+    }
     let mut i = 0usize;
 
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("sse4.1") && n >= 4 {
-        // Compute a conservative upper bound on how many input samples the 4-wide SIMD loop needs.
-        let max_advance =
-            ((frac as f64) + (n as f64) * (ratio.max(0.0) as f64)).ceil() as usize + 8;
-        if input.len() >= max_advance {
-            // SAFETY: SSE4.1 is verified, `input.len() >= max_advance` covers all `input_idx + 4` loads,
-            // and `output.len() >= n`.
+        if ratio == 1.0 && frac == 0.0 && input.len() >= n + 4 {
+            // SAFETY: SSE4.1 is verified and `input.len() >= n + 4` covers all 4-wide loads.
             unsafe {
-                resample_default_sse41(
+                resample_default_unit_ratio_sse41(
                     output.as_mut_ptr(),
                     input.as_ptr(),
                     parameters.as_ptr(),
-                    ratio,
-                    &mut frac,
                     &mut input_idx,
                     &mut i,
                     n,
                 );
+            }
+        } else if let Some(max_advance) = simd_max_advance(frac, n, ratio) {
+            if input.len() >= max_advance {
+                // SAFETY: SSE4.1 is verified, `input.len() >= max_advance` covers all `input_idx + 4` loads,
+                // and `output.len() >= n`.
+                unsafe {
+                    resample_default_sse41(
+                        output.as_mut_ptr(),
+                        input.as_ptr(),
+                        parameters.as_ptr(),
+                        ratio,
+                        &mut frac,
+                        &mut input_idx,
+                        &mut i,
+                        n,
+                    );
+                }
             }
         }
     }
@@ -124,12 +152,61 @@ pub fn resample_default(
         output[i] = (in0 * p[0] + in1 * p[1] + in2 * p[2] + in3 * p[3]).round_ties_even();
 
         frac += ratio;
-        input_idx += frac as usize;
-        frac -= (frac as u32) as f32;
+        let step_int = if frac.is_finite() && frac >= 0.0 && frac < (u32::MAX as f32) {
+            frac as usize
+        } else {
+            0
+        };
+        input_idx = input_idx.saturating_add(step_int);
+        frac -= step_int as f32;
         i += 1;
     }
 
     *fraction = frac;
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.1")]
+unsafe fn resample_default_unit_ratio_sse41(
+    out_ptr: *mut f32,
+    in_ptr: *const i16,
+    param_ptr: *const f32,
+    input_idx: &mut usize,
+    out_idx: &mut usize,
+    n: usize,
+) {
+    let param = _mm_loadu_ps(param_ptr);
+    let mut i = *out_idx;
+    while i + 4 <= n {
+        let i0 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(
+            in_ptr.add(i) as *const __m128i
+        )));
+        let i1 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(
+            in_ptr.add(i + 1) as *const __m128i
+        )));
+        let i2 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(
+            in_ptr.add(i + 2) as *const __m128i
+        )));
+        let i3 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_loadl_epi64(
+            in_ptr.add(i + 3) as *const __m128i
+        )));
+
+        let m0 = _mm_mul_ps(i0, param);
+        let m1 = _mm_mul_ps(i1, param);
+        let m2 = _mm_mul_ps(i2, param);
+        let m3 = _mm_mul_ps(i3, param);
+
+        let m01 = _mm_hadd_ps(m0, m1);
+        let m23 = _mm_hadd_ps(m2, m3);
+        let m0123 = _mm_hadd_ps(m01, m23);
+
+        let rounded = _mm_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(m0123);
+        _mm_storeu_ps(out_ptr.add(i), rounded);
+        i += 4;
+    }
+
+    *input_idx = i;
+    *out_idx = i;
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -228,25 +305,28 @@ pub fn resample_high(
 
     let mut input_idx = 0usize;
     let mut frac = *fraction;
+    if !frac.is_finite() || !ratio.is_finite() || frac < 0.0 || ratio <= 0.0 {
+        return;
+    }
     let mut i = 0usize;
 
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
-        let max_advance =
-            ((frac as f64) + (n as f64) * (ratio.max(0.0) as f64)).ceil() as usize + 8;
-        if input.len() >= max_advance {
-            // SAFETY: AVX2 is verified and `input.len() >= max_advance` covers all 8-sample loads.
-            unsafe {
-                resample_high_avx2(
-                    output.as_mut_ptr(),
-                    input.as_ptr(),
-                    parameters.as_ptr(),
-                    ratio,
-                    &mut frac,
-                    &mut input_idx,
-                    &mut i,
-                    n,
-                );
+        if let Some(max_advance) = simd_max_advance(frac, n, ratio) {
+            if input.len() >= max_advance {
+                // SAFETY: AVX2 is verified and `input.len() >= max_advance` covers all 8-sample loads.
+                unsafe {
+                    resample_high_avx2(
+                        output.as_mut_ptr(),
+                        input.as_ptr(),
+                        parameters.as_ptr(),
+                        ratio,
+                        &mut frac,
+                        &mut input_idx,
+                        &mut i,
+                        n,
+                    );
+                }
             }
         }
     }
@@ -274,8 +354,13 @@ pub fn resample_high(
         output[i] = sum.round_ties_even();
 
         frac += ratio;
-        input_idx += frac as usize;
-        frac -= (frac as u32) as f32;
+        let step_int = if frac.is_finite() && frac >= 0.0 && frac < (u32::MAX as f32) {
+            frac as usize
+        } else {
+            0
+        };
+        input_idx = input_idx.saturating_add(step_int);
+        frac -= step_int as f32;
         i += 1;
     }
 
@@ -328,6 +413,9 @@ pub fn resample_low(
 ) {
     let mut input_idx = 0usize;
     let mut frac = *fraction;
+    if !frac.is_finite() || !ratio.is_finite() || frac < 0.0 || ratio <= 0.0 {
+        return;
+    }
 
     for out in output.iter_mut().take(sample_count) {
         let val = if frac > 1.0 {
@@ -336,19 +424,22 @@ pub fn resample_low(
             } else {
                 0
             }
+        } else if input_idx < input.len() {
+            input[input_idx]
         } else {
-            if input_idx < input.len() {
-                input[input_idx]
-            } else {
-                0
-            }
+            0
         };
 
         *out = val as f32;
 
         frac += ratio;
-        input_idx += frac as usize;
-        frac -= (frac as u32) as f32;
+        let step_int = if frac.is_finite() && frac >= 0.0 && frac < (u32::MAX as f32) {
+            frac as usize
+        } else {
+            0
+        };
+        input_idx = input_idx.saturating_add(step_int);
+        frac -= step_int as f32;
     }
 
     *fraction = frac;

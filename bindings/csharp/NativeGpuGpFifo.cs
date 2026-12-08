@@ -34,6 +34,15 @@ namespace Ryujinx.Graphics.Gpu.Engine.GPFifo
         FastUbo = 2,
     }
 
+    public enum NativeGpfifoRunKind : byte
+    {
+        ImmMethod = 0,
+        IncrRun = 1,
+        NonIncrRun = 2,
+        FastI2m = 3,
+        FastUbo = 4,
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct NativeGpfifoParsedMethodV2
     {
@@ -47,6 +56,18 @@ namespace Ryujinx.Graphics.Gpu.Engine.GPFifo
         public uint WordCount;
     }
 
+    [StructLayout(LayoutKind.Sequential, Size = 24)]
+    public struct NativeGpfifoRunEntryV3
+    {
+        public ulong GpuVa;
+        public uint WordOffset;
+        public uint WordCount;
+        public int ImmOrFlags;
+        public ushort MethodAddress;
+        public byte Subchannel;
+        public NativeGpfifoRunKind Kind;
+    }
+
     public static unsafe class NativeGpuGpFifo
     {
         private const string LibraryName = "ryu_gpu_gpfifo";
@@ -55,6 +76,7 @@ namespace Ryujinx.Graphics.Gpu.Engine.GPFifo
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, NativeGpfifoState*, NativeGpfifoParsedMethod*, nuint, nuint*, int> _parseChunk;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, int*, nuint, NativeGpfifoState*, NativeGpfifoParsedMethodV2*, nuint, nuint*, nuint*, int> _parseChunkV2;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, int*, nuint, NativeGpfifoState*, NativeGpfifoRunEntryV3*, nuint, nuint*, nuint*, int> _parseRunsV3;
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -77,6 +99,7 @@ namespace Ryujinx.Graphics.Gpu.Engine.GPFifo
                     _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_gpu_gpfifo_version");
                     _parseChunk = (delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, NativeGpfifoState*, NativeGpfifoParsedMethod*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_gpfifo_parse_chunk");
                     _parseChunkV2 = (delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, int*, nuint, NativeGpfifoState*, NativeGpfifoParsedMethodV2*, nuint, nuint*, nuint*, int>)GetExportPtr(handle, "ryu_gpfifo_parse_chunk_v2");
+                    _parseRunsV3 = (delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, int*, nuint, NativeGpfifoState*, NativeGpfifoRunEntryV3*, nuint, nuint*, nuint*, int>)GetExportPtr(handle, "ryu_gpfifo_parse_runs_v3");
 
                     if (_version != null)
                     {
@@ -86,7 +109,8 @@ namespace Ryujinx.Graphics.Gpu.Engine.GPFifo
                     _loaded = _version != null
                         && _parseChunk != null
                         && _parseChunkV2 != null
-                        && version >= 0x00010000;
+                        && _parseRunsV3 != null
+                        && version >= 0x00010002;
                 }
             }
             catch (Exception e)
@@ -127,6 +151,38 @@ namespace Ryujinx.Graphics.Gpu.Engine.GPFifo
                 if (_parseChunkV2(baseGpuVa, pCmd, (nuint)commands.Length, pState, pOut, (nuint)outMethods.Length, &outCnt, &consumed) == 0)
                 {
                     methodsCount = (int)outCnt;
+                    wordsConsumed = (int)consumed;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool TryParseRunsV3(
+            ulong baseGpuVa,
+            ReadOnlySpan<int> commands,
+            ref NativeGpfifoState state,
+            Span<NativeGpfifoRunEntryV3> outRuns,
+            out int runsCount,
+            out int wordsConsumed)
+        {
+            runsCount = 0;
+            wordsConsumed = 0;
+            if (!IsAvailable || commands.IsEmpty || outRuns.IsEmpty)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            nuint outCnt = 0;
+            nuint consumed = 0;
+            fixed (int* pCmd = commands)
+            fixed (NativeGpfifoState* pState = &state)
+            fixed (NativeGpfifoRunEntryV3* pOut = outRuns)
+            {
+                if (_parseRunsV3(baseGpuVa, pCmd, (nuint)commands.Length, pState, pOut, (nuint)outRuns.Length, &outCnt, &consumed) == 0)
+                {
+                    runsCount = (int)outCnt;
                     wordsConsumed = (int)consumed;
                     return true;
                 }

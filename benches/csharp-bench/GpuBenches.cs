@@ -27,32 +27,57 @@ namespace RyurustBench
 
         public static void RunGpFifo(List<BenchCaseResult> results)
         {
-            int[] cmds = new int[128];
-            for (int i = 0; i < cmds.Length; i += 2)
+            const int totalWords = 1024;
+            int[] cmds = new int[totalWords];
+            int p = 0;
+            // FastUbo (0x8e4, NonInc SecOp=3, 64 words)
+            cmds[p++] = (3 << 29) | (64 << 16) | 0x8e4;
+            for (int i = 0; i < 64; i++) cmds[p++] = 0x1000 + i;
+            // FastI2m (0x6d, NonInc SecOp=3, 64 words)
+            cmds[p++] = (3 << 29) | (64 << 16) | 0x6d;
+            for (int i = 0; i < 64; i++) cmds[p++] = 0x2000 + i;
+            // 3x IncMethod bursts (128 words each)
+            for (int b = 0; b < 3; b++)
             {
-                // CompressedMethod: SecOp=ImmdDataMethod (4), Subchannel=0, Method=0x100+i, ImmdData=i
-                cmds[i] = (4 << 29) | (1 << 16) | (0x100 + i);
-                cmds[i + 1] = i * 7;
+                cmds[p++] = (1 << 29) | (128 << 16) | (0x200 + b * 0x100);
+                for (int i = 0; i < 128; i++) cmds[p++] = (b << 12) + i;
             }
-            // IncMethod header with 16 words
-            cmds[0] = (1 << 29) | (16 << 16) | 0x200;
-
-            NativeGpfifoParsedMethodV2[] outBuf = new NativeGpfifoParsedMethodV2[256];
-            NativeGpfifoState nState = default;
-            bool ok = NativeGpuGpFifo.TryParseChunkV2(0x10000, cmds, ref nState, outBuf, out int count, out int consumed);
-
-            // C# scalar header decode equivalent
-            int ScalarDecode(ReadOnlySpan<int> buf)
+            // NonIncMethod burst (128 words)
+            cmds[p++] = (3 << 29) | (128 << 16) | 0x580;
+            for (int i = 0; i < 128; i++) cmds[p++] = i * 3;
+            // OneInc burst (64 words)
+            cmds[p++] = (5 << 29) | (64 << 16) | 0x600;
+            for (int i = 0; i < 64; i++) cmds[p++] = i * 5;
+            // Fill remaining words with SecOp=7 skips and ImmdDataMethod calls
+            while (p < totalWords)
             {
-                int m = 0, mc = 0;
+                if ((p & 3) == 0) cmds[p++] = (7 << 29);
+                else cmds[p++] = (4 << 29) | ((p & 0xFF) << 16) | (0x100 + (p & 0x7F));
+            }
+
+            static (int Calls, ulong Hash) ScalarDecodeAndAccumulate(ReadOnlySpan<int> buf)
+            {
+                int m = 0, mc = 0, sub = 0;
                 bool nonInc = false, incOnce = false;
                 int emitted = 0;
+                ulong hash = 0;
                 for (int idx = 0; idx < buf.Length; idx++)
                 {
                     int w = buf[idx];
                     if (mc != 0)
                     {
+                        if (m == 0x6d && nonInc && sub <= 2)
+                        {
+                            int consume = Math.Min(mc, buf.Length - idx);
+                            hash ^= ((ulong)(uint)consume << 32) ^ (uint)buf[idx];
+                            emitted += consume;
+                            idx += consume - 1;
+                            mc -= consume;
+                            continue;
+                        }
                         emitted++;
+                        bool isLast = mc <= 1;
+                        hash = unchecked(hash * 1315423911UL ^ ((ulong)(uint)m << 16) ^ (uint)w ^ (isLast ? 1UL : 0UL));
                         if (!nonInc) m++;
                         if (incOnce) nonInc = true;
                         mc--;
@@ -60,62 +85,150 @@ namespace RyurustBench
                     else
                     {
                         var meth = Unsafe.As<int, CompressedMethod>(ref w);
-                        if (meth.SecOp == SecOp.ImmdDataMethod) emitted++;
+                        int avail = buf.Length - idx;
+                        if (meth.MethodAddress == 0x8e4 && meth.MethodCount < avail && meth.SecOp == SecOp.NonIncMethod)
+                        {
+                            int consume = meth.MethodCount;
+                            if (consume > 0) hash ^= ((ulong)(uint)consume << 32) ^ (uint)buf[idx + 1];
+                            emitted += consume;
+                            idx += consume;
+                            continue;
+                        }
+                        if (meth.SecOp == SecOp.ImmdDataMethod)
+                        {
+                            emitted++;
+                            hash = unchecked(hash * 1315423911UL ^ ((ulong)(uint)meth.MethodAddress << 16) ^ (uint)meth.ImmdData ^ 1UL);
+                        }
                         else if (meth.SecOp is SecOp.IncMethod or SecOp.NonIncMethod or SecOp.OneInc)
                         {
                             m = meth.MethodAddress;
+                            sub = meth.MethodSubchannel;
                             mc = meth.MethodCount;
                             incOnce = meth.SecOp == SecOp.OneInc;
                             nonInc = meth.SecOp == SecOp.NonIncMethod;
                         }
                     }
                 }
-                return emitted;
+                return (emitted, hash);
             }
 
-            int scalarCount = ScalarDecode(cmds);
-            bool parity = ok && consumed == cmds.Length && count == scalarCount;
-
-            var (_, csNs) = BenchRunner.Measure(() => BenchRunner.Consume(ScalarDecode(cmds)), 20000);
-            var (_, rsNs) = BenchRunner.Measure(() =>
+            static (int Calls, ulong Hash, int Runs) NativeDecodeAndAccumulate(ReadOnlySpan<int> buf, Span<NativeGpfifoRunEntryV3> runs)
             {
                 NativeGpfifoState s = default;
-                NativeGpuGpFifo.TryParseChunkV2(0x10000, cmds, ref s, outBuf, out _, out _);
-            }, 20000);
-            double sp = csNs / Math.Max(1.0, rsNs);
-            results.Add(new("ryu-gpu-gpfifo", "ParseChunkV2 128 words", parity, parity ? $"{count} calls" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
+                int idx = 0, emitted = 0, totalRuns = 0;
+                ulong hash = 0;
+                while (idx < buf.Length)
+                {
+                    if (!NativeGpuGpFifo.TryParseRunsV3(0x10000UL + (ulong)idx * 4UL, buf[idx..], ref s, runs, out int count, out int consumed) || consumed <= 0)
+                    {
+                        break;
+                    }
+                    totalRuns += count;
+                    for (int i = 0; i < count; i++)
+                    {
+                        ref readonly NativeGpfifoRunEntryV3 r = ref runs[i];
+                        switch (r.Kind)
+                        {
+                            case NativeGpfifoRunKind.ImmMethod:
+                                emitted++;
+                                hash = unchecked(hash * 1315423911UL ^ ((ulong)r.MethodAddress << 16) ^ (uint)r.ImmOrFlags ^ 1UL);
+                                break;
+                            case NativeGpfifoRunKind.IncrRun:
+                            {
+                                int wc = (int)r.WordCount;
+                                int off = idx + (int)r.WordOffset;
+                                int ma = r.MethodAddress;
+                                bool endCall = r.ImmOrFlags != 0;
+                                emitted += wc;
+                                for (int w = 0; w < wc; w++)
+                                {
+                                    hash = unchecked(hash * 1315423911UL ^ ((ulong)(uint)(ma + w) << 16) ^ (uint)buf[off + w] ^ (endCall && w == wc - 1 ? 1UL : 0UL));
+                                }
+                                break;
+                            }
+                            case NativeGpfifoRunKind.NonIncrRun:
+                            {
+                                int wc = (int)r.WordCount;
+                                int off = idx + (int)r.WordOffset;
+                                int ma = r.MethodAddress;
+                                bool endCall = r.ImmOrFlags != 0;
+                                emitted += wc;
+                                for (int w = 0; w < wc; w++)
+                                {
+                                    hash = unchecked(hash * 1315423911UL ^ ((ulong)(uint)ma << 16) ^ (uint)buf[off + w] ^ (endCall && w == wc - 1 ? 1UL : 0UL));
+                                }
+                                break;
+                            }
+                            case NativeGpfifoRunKind.FastI2m:
+                            case NativeGpfifoRunKind.FastUbo:
+                            {
+                                int wc = (int)r.WordCount;
+                                if (wc > 0) hash ^= ((ulong)(uint)wc << 32) ^ (uint)buf[idx + (int)r.WordOffset];
+                                emitted += wc;
+                                break;
+                            }
+                        }
+                    }
+                    idx += consumed;
+                }
+                return (emitted, hash, totalRuns);
+            }
+
+            var runBuf = new NativeGpfifoRunEntryV3[256];
+            var csRes = ScalarDecodeAndAccumulate(cmds);
+            var rsRes = NativeDecodeAndAccumulate(cmds, runBuf);
+            bool parity = csRes.Calls == rsRes.Calls && csRes.Hash == rsRes.Hash && rsRes.Runs > 0;
+
+            for (int w = 0; w < 2000; w++)
+            {
+                BenchRunner.Consume(ScalarDecodeAndAccumulate(cmds).Hash);
+                BenchRunner.Consume(NativeDecodeAndAccumulate(cmds, runBuf).Hash);
+            }
+
+            var (_, cs1) = BenchRunner.Measure(() => BenchRunner.Consume(ScalarDecodeAndAccumulate(cmds).Hash), 5000);
+            var (_, rs1) = BenchRunner.Measure(() => BenchRunner.Consume(NativeDecodeAndAccumulate(cmds, runBuf).Hash), 5000);
+            var (_, rs2) = BenchRunner.Measure(() => BenchRunner.Consume(NativeDecodeAndAccumulate(cmds, runBuf).Hash), 5000);
+            var (_, cs2) = BenchRunner.Measure(() => BenchRunner.Consume(ScalarDecodeAndAccumulate(cmds).Hash), 5000);
+            double csMed = 0.5 * (cs1 + cs2);
+            double rsMed = 0.5 * (rs1 + rs2);
+            double sp = csMed / Math.Max(1.0, rsMed);
+            results.Add(new("ryu-gpu-gpfifo", "ParseRunsV3 1024 words", parity, parity ? $"{rsRes.Runs} runs/{rsRes.Calls}w C#=[{cs1:F0},{cs2:F0}] Rs=[{rs1:F0},{rs2:F0}]" : $"mismatch cs={csRes} rs={rsRes}", csMed, rsMed, sp, parity && sp > 1.15 ? "keep" : "disable"));
         }
 
         public static void RunTegraMme(List<BenchCaseResult> results)
         {
-            // MME macro:
-            // inst 0: Fetch parameter -> MoveAndSetMaddr (asgOp=2 -> 0x20), srcA=R1(0<<11), op=AddImm(1)
-            // inst 1: Branch / Exit with delay slot: Wait — let's run standard ALU+Send:
-            //   op0 = AluReg Add, dest=R2, asg=MoveAndSetMaddr(2): (2<<4) | (2<<8) | (1<<11)
-            //   op1 = Exit (bit 7 = 0x80), FetchAndSend(3<<4), op=AddImm(1)
-            //   op2 = delay slot nop (AddImm 1)
-            int[] code =
-            [
-                (2 << 4) | (2 << 8) | (1 << 11) | 1,
-                0x80 | (3 << 4) | 1,
-                (1 << 4) | 1,
-                (1 << 4) | 1,
-            ];
+            // Realistic 64K-word (256 KB) macro RAM buffer with a 16-parameter FIFO loop macro.
+            int[] code = new int[65536];
+            code[0] = 1 | (2 << 4) | (2 << 8) | (1 << 11);                         // R2 = arg0, SetMaddr(arg0)
+            code[1] = 1 | (1 << 4) | (3 << 8) | (16 << 14);                        // R3 = 16 (loop count)
+            code[2] = 1 | (4 << 8);                                                // R4 = FetchParam()
+            code[3] = 1 | (4 << 4) | (4 << 11);                                    // Send(R4)
+            code[4] = 1 | (1 << 4) | (3 << 8) | (3 << 11) | ((-1) << 14);          // R3 -= 1
+            code[5] = 7 | 0x10 | 0x20 | (3 << 11) | ((-3) << 14);                  // if R3 != 0 jump code[2] (no_delays)
+            code[6] = 0x80 | (1 << 4) | 1;                                         // Exit
+            code[7] = 1 | (1 << 4);                                                // Delay slot NOP
 
             var stateCs = new RecordingDeviceState();
             var stateRs = new RecordingDeviceState();
             var mmeCs = new MacroInterpreter();
             var mmeRs = new MacroInterpreter();
 
-            mmeCs.Fifo.Enqueue(new FifoWord(42, 0));
-            mmeRs.Fifo.Enqueue(new FifoWord(42, 0));
+            void Enqueue16(MacroInterpreter m)
+            {
+                for (int i = 0; i < 16; i++) m.Fifo.Enqueue(new FifoWord(0UL, 100 + i));
+            }
+
+            Enqueue16(mmeCs);
+            Enqueue16(mmeRs);
 
             RyurustRuntime.BypassNative = true;
-            mmeCs.Execute(code, stateCs, 0x300);
+            mmeCs.Execute(code, stateCs, 0x1100);
             RyurustRuntime.BypassNative = false;
-            mmeRs.Execute(code, stateRs, 0x300);
+            mmeRs.Execute(code, stateRs, 0x1100);
 
-            bool parity = stateCs.Writes.Count == stateRs.Writes.Count && mmeCs.Fifo.Count == mmeRs.Fifo.Count;
+            bool parity = stateCs.Writes.Count == 16 &&
+                          stateRs.Writes.Count == 16 &&
+                          mmeCs.Fifo.Count == mmeRs.Fifo.Count;
             if (parity)
             {
                 for (int i = 0; i < stateCs.Writes.Count; i++)
@@ -124,23 +237,78 @@ namespace RyurustBench
                 }
             }
 
+            // Also verify ReadImmediate (op=5) fallback parity with >= 8 FIFO words so native runs & hits NeedsFallback.
+            int[] regCode = [5 | (3 << 4) | (1 << 11) | 0x80, 0, 0, 0];
+            stateCs.Writes.Clear();
+            stateRs.Writes.Clear();
+            mmeCs.Fifo.Clear();
+            mmeRs.Fifo.Clear();
+            Enqueue16(mmeCs);
+            Enqueue16(mmeRs);
             RyurustRuntime.BypassNative = true;
-            var (_, csNs) = BenchRunner.Measure(() =>
+            mmeCs.Execute(regCode, stateCs, 0x10);
+            RyurustRuntime.BypassNative = false;
+            mmeRs.Execute(regCode, stateRs, 0x10);
+            parity &= stateCs.Writes.Count == stateRs.Writes.Count && mmeCs.Fifo.Count == mmeRs.Fifo.Count;
+            mmeCs.Fifo.Clear();
+            mmeRs.Fifo.Clear();
+
+            for (int w = 0; w < 2000; w++)
             {
                 stateCs.Writes.Clear();
-                mmeCs.Fifo.Enqueue(new FifoWord(42, 0));
-                mmeCs.Execute(code, stateCs, 0x300);
-            }, 20000);
-            RyurustRuntime.BypassNative = false;
-            var (_, rsNs) = BenchRunner.Measure(() =>
-            {
-                stateRs.Writes.Clear();
-                mmeRs.Fifo.Enqueue(new FifoWord(42, 0));
-                mmeRs.Execute(code, stateRs, 0x300);
-            }, 20000);
+                Enqueue16(mmeCs);
+                RyurustRuntime.BypassNative = true;
+                mmeCs.Execute(code, stateCs, 0x1100);
 
-            double sp = csNs / Math.Max(1.0, rsNs);
-            results.Add(new("ryu-tegra-mme", "MME Macro Execute", parity, parity ? "exact" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
+                stateRs.Writes.Clear();
+                Enqueue16(mmeRs);
+                RyurustRuntime.BypassNative = false;
+                mmeRs.Execute(code, stateRs, 0x1100);
+            }
+
+            RyurustRuntime.BypassNative = true;
+            var (_, cs1) = BenchRunner.Measure(() => { stateCs.Writes.Clear(); Enqueue16(mmeCs); mmeCs.Execute(code, stateCs, 0x1100); }, 5000);
+            RyurustRuntime.BypassNative = false;
+            var (_, rs1) = BenchRunner.Measure(() => { stateRs.Writes.Clear(); Enqueue16(mmeRs); mmeRs.Execute(code, stateRs, 0x1100); }, 5000);
+            var (_, rs2) = BenchRunner.Measure(() => { stateRs.Writes.Clear(); Enqueue16(mmeRs); mmeRs.Execute(code, stateRs, 0x1100); }, 5000);
+            RyurustRuntime.BypassNative = true;
+            var (_, cs2) = BenchRunner.Measure(() => { stateCs.Writes.Clear(); Enqueue16(mmeCs); mmeCs.Execute(code, stateCs, 0x1100); }, 5000);
+            RyurustRuntime.BypassNative = false;
+
+            double csMed = 0.5 * (cs1 + cs2);
+            double rsMed = 0.5 * (rs1 + rs2);
+            double sp = csMed / Math.Max(1.0, rsMed);
+            results.Add(new("ryu-tegra-mme", "MME Loop Execute 16-param", parity, $"C#=[{cs1:F0},{cs2:F0}] Rs=[{rs1:F0},{rs2:F0}]", csMed, rsMed, sp, parity && sp > 1.15 ? "keep" : "disable"));
+
+            // HLE XXH3-128 table lookup benchmark
+            var caps = default(Capabilities);
+            RyurustRuntime.BypassNative = true;
+            bool hleCs = MacroHLETable.TryGetMacroHLEFunction(code, caps, out var nameCs);
+            RyurustRuntime.BypassNative = false;
+            bool hleRs = MacroHLETable.TryGetMacroHLEFunction(code, caps, out var nameRs);
+            bool hleParity = hleCs == hleRs && nameCs == nameRs;
+
+            for (int w = 0; w < 2000; w++)
+            {
+                RyurustRuntime.BypassNative = true;
+                BenchRunner.Consume(MacroHLETable.TryGetMacroHLEFunction(code, caps, out _));
+                RyurustRuntime.BypassNative = false;
+                BenchRunner.Consume(MacroHLETable.TryGetMacroHLEFunction(code, caps, out _));
+            }
+
+            RyurustRuntime.BypassNative = true;
+            var (_, hcs1) = BenchRunner.Measure(() => BenchRunner.Consume(MacroHLETable.TryGetMacroHLEFunction(code, caps, out _)), 5000);
+            RyurustRuntime.BypassNative = false;
+            var (_, hrs1) = BenchRunner.Measure(() => BenchRunner.Consume(MacroHLETable.TryGetMacroHLEFunction(code, caps, out _)), 5000);
+            var (_, hrs2) = BenchRunner.Measure(() => BenchRunner.Consume(MacroHLETable.TryGetMacroHLEFunction(code, caps, out _)), 5000);
+            RyurustRuntime.BypassNative = true;
+            var (_, hcs2) = BenchRunner.Measure(() => BenchRunner.Consume(MacroHLETable.TryGetMacroHLEFunction(code, caps, out _)), 5000);
+            RyurustRuntime.BypassNative = false;
+
+            double hcsMed = 0.5 * (hcs1 + hcs2);
+            double hrsMed = 0.5 * (hrs1 + hrs2);
+            double hsp = hcsMed / Math.Max(1.0, hrsMed);
+            results.Add(new("ryu-tegra-mme", "MME HLE Match 13-entry", hleParity, $"C#=[{hcs1:F0},{hcs2:F0}] Rs=[{hrs1:F0},{hrs2:F0}]", hcsMed, hrsMed, hsp, hleParity && hsp > 1.15 ? "keep" : "disable"));
         }
 
         public static void RunMaxwellState(List<BenchCaseResult> results)
@@ -235,46 +403,113 @@ namespace RyurustBench
 
         public static void RunVulkanDescriptors(List<BenchCaseResult> results)
         {
-            IntPtr state = NativeVulkanDescriptors.Create();
-            bool parity = state != IntPtr.Zero;
-            var shadow = new (ulong h, ulong o, ulong r)[32];
-            uint[] dirtyIdx = new uint[32];
-            var outInfos = new NativeVulkanDescriptors.NativeDescriptorBufferInfo[32];
-
-            for (uint i = 0; i < 32; i++)
+            var srcInfos = new NativeVulkanDescriptors.NativeDescriptorBufferInfo[90];
+            for (int i = 0; i < srcInfos.Length; i++)
             {
-                bool csDirty = shadow[i].h != (i + 1) || shadow[i].o != i * 64 || shadow[i].r != 256;
-                shadow[i] = (i + 1, i * 64, 256);
-                bool rsDirty = NativeVulkanDescriptors.UpdateBuffer(state, NativeVulkanDescriptors.SetUniform, i, i + 1, i * 64, 256);
-                parity &= (csDirty == rsDirty);
+                srcInfos[i] = new NativeVulkanDescriptors.NativeDescriptorBufferInfo
+                {
+                    BufferHandle = (ulong)(0x10000 + i * 0x100),
+                    Offset = (ulong)(i * 64),
+                    Range = 256UL + (ulong)(i * 16),
+                };
             }
 
-            var (_, csNs) = BenchRunner.Measure(() =>
-            {
-                int d = 0;
-                for (uint i = 0; i < 32; i++)
-                {
-                    if (shadow[i].h != (i + 1) || shadow[i].o != i * 64 || shadow[i].r != 256)
-                    {
-                        shadow[i] = (i + 1, i * 64, 256);
-                        d++;
-                    }
-                }
-                BenchRunner.Consume(d);
-            }, 30000);
+            NativeVulkanDescriptors.RyuTemplateSegment[] segs =
+            [
+                new() { Binding = 0, Count = 2 },
+                new() { Binding = 5, Count = 1 },
+                new() { Binding = 12, Count = 4 },
+                new() { Binding = 20, Count = 2 },
+                new() { Binding = 28, Count = 3 },
+                new() { Binding = 36, Count = 2 },
+                new() { Binding = 45, Count = 4 },
+                new() { Binding = 56, Count = 2 },
+                new() { Binding = 68, Count = 3 },
+                new() { Binding = 80, Count = 2 },
+            ];
 
-            var (_, rsNs) = BenchRunner.Measure(() =>
-            {
-                for (uint i = 0; i < 32; i++)
-                {
-                    NativeVulkanDescriptors.UpdateBuffer(state, NativeVulkanDescriptors.SetUniform, i, i + 1, i * 64, 256);
-                }
-                NativeVulkanDescriptors.FilterRedundantBuffers(state, NativeVulkanDescriptors.SetUniform, dirtyIdx, outInfos, out _);
-            }, 30000);
+            int totalElems = 0;
+            foreach (var s in segs) totalElems += (int)s.Count;
+            int totalBytes = totalElems * 24;
+            byte[] dstCs = new byte[totalBytes];
+            byte[] dstRs = new byte[totalBytes];
 
-            NativeVulkanDescriptors.Destroy(state);
-            double sp = csNs / Math.Max(1.0, rsNs);
-            results.Add(new("ryu-vulkan-descriptors", "32-binding dirty check", parity, parity ? "exact" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
+            static void PackManaged(ReadOnlySpan<NativeVulkanDescriptors.NativeDescriptorBufferInfo> src, ReadOnlySpan<NativeVulkanDescriptors.RyuTemplateSegment> segs, Span<byte> dst)
+            {
+                var writer = new DescriptorSetTemplateWriter(dst);
+                for (int i = 0; i < segs.Length; i++)
+                {
+                    writer.Push(src.Slice((int)segs[i].Binding, (int)segs[i].Count));
+                }
+            }
+
+            PackManaged(srcInfos, segs, dstCs);
+            bool ok = NativeVulkanDescriptors.TryPackSegments<NativeVulkanDescriptors.NativeDescriptorBufferInfo>(srcInfos, segs, dstRs, out int written);
+            bool parity = ok && written == totalBytes && dstCs.AsSpan().SequenceEqual(dstRs);
+
+            for (int w = 0; w < 200; w++)
+            {
+                PackManaged(srcInfos, segs, dstCs);
+                NativeVulkanDescriptors.TryPackSegments<NativeVulkanDescriptors.NativeDescriptorBufferInfo>(srcInfos, segs, dstRs, out _);
+            }
+
+            var (_, cs1) = BenchRunner.Measure(() => PackManaged(srcInfos, segs, dstCs), 20000);
+            var (_, rs1) = BenchRunner.Measure(() => NativeVulkanDescriptors.TryPackSegments<NativeVulkanDescriptors.NativeDescriptorBufferInfo>(srcInfos, segs, dstRs, out _), 20000);
+            var (_, rs2) = BenchRunner.Measure(() => NativeVulkanDescriptors.TryPackSegments<NativeVulkanDescriptors.NativeDescriptorBufferInfo>(srcInfos, segs, dstRs, out _), 20000);
+            var (_, cs2) = BenchRunner.Measure(() => PackManaged(srcInfos, segs, dstCs), 20000);
+
+            double csMed = 0.5 * (cs1 + cs2);
+            double rsMed = 0.5 * (rs1 + rs2);
+            double sp = csMed / Math.Max(1.0, rsMed);
+            results.Add(new("ryu-vulkan-descriptors", "PackSegments 10-seg/25buf", parity, $"C#=[{cs1:F1},{cs2:F1}] Rs=[{rs1:F1},{rs2:F1}]", csMed, rsMed, sp, parity && sp > 1.15 ? "keep" : "disable"));
+
+            // Realistic Switch Maxwell small UBO pack (4 non-contiguous segments, 8 buffers = 192 B).
+            // In Optimal mode ShouldUseNativeBufferPack bypasses FFI cleanly to division-free Push<T>.
+            NativeVulkanDescriptors.RyuTemplateSegment[] smallSegs =
+            [
+                new() { Binding = 0, Count = 2 },
+                new() { Binding = 3, Count = 2 },
+                new() { Binding = 8, Count = 2 },
+                new() { Binding = 14, Count = 2 },
+            ];
+            int smallBytes = 8 * 24;
+            byte[] smallCs = new byte[smallBytes];
+            byte[] smallRs = new byte[smallBytes];
+
+            static void PackWithPolicy(
+                ReadOnlySpan<NativeVulkanDescriptors.NativeDescriptorBufferInfo> src,
+                ReadOnlySpan<NativeVulkanDescriptors.RyuTemplateSegment> segs,
+                Span<byte> dst,
+                int templateBytes)
+            {
+                if (DescriptorSetUpdater.ShouldUseNativeBufferPack(PipelineBase.UniformSetIndex, segs.Length, templateBytes, RyurustRuntime.Mode) &&
+                    NativeVulkanDescriptors.IsAvailable &&
+                    NativeVulkanDescriptors.TryPackSegments(src, segs, dst, out _))
+                {
+                    return;
+                }
+
+                PackManaged(src, segs, dst);
+            }
+
+            PackManaged(srcInfos, smallSegs, smallCs);
+            PackWithPolicy(srcInfos, smallSegs, smallRs, smallBytes);
+            bool smallParity = smallCs.AsSpan().SequenceEqual(smallRs);
+
+            for (int w = 0; w < 200; w++)
+            {
+                PackManaged(srcInfos, smallSegs, smallCs);
+                PackWithPolicy(srcInfos, smallSegs, smallRs, smallBytes);
+            }
+
+            var (_, scs1) = BenchRunner.Measure(() => PackManaged(srcInfos, smallSegs, smallCs), 20000);
+            var (_, srs1) = BenchRunner.Measure(() => PackWithPolicy(srcInfos, smallSegs, smallRs, smallBytes), 20000);
+            var (_, srs2) = BenchRunner.Measure(() => PackWithPolicy(srcInfos, smallSegs, smallRs, smallBytes), 20000);
+            var (_, scs2) = BenchRunner.Measure(() => PackManaged(srcInfos, smallSegs, smallCs), 20000);
+            double sCsMed = 0.5 * (scs1 + scs2);
+            double sRsMed = 0.5 * (srs1 + srs2);
+            double sSp = sCsMed / Math.Max(1.0, sRsMed);
+            results.Add(new("ryu-vulkan-descriptors", "PackSegments 4-seg/8buf", smallParity, $"C#=[{scs1:F1},{scs2:F1}] Mode={RyurustRuntime.Mode} Rs=[{srs1:F1},{srs2:F1}]", sCsMed, sRsMed, sSp, smallParity && sSp >= 0.90 ? "keep-threshold" : "disable"));
         }
 
         public static void RunGalQueue(List<BenchCaseResult> results)

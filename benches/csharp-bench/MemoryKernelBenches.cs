@@ -76,16 +76,41 @@ namespace RyurustBench
                 rsTree.Add(i * 0x1000, i * 0x1000 + 0x1800, i + 1);
             }
 
-            ulong[] csOut = new ulong[32];
-            ulong[] rsOut = new ulong[32];
+            ulong[] csOut = new ulong[64];
+            ulong[] rsOut = new ulong[64];
             int csHit = csTree.Get(0x50000, 0x55000, ref csOut);
             int rsHit = rsTree.Get(0x50000, 0x55000, ref rsOut);
             bool parity = csHit == rsHit && csHit > 0 && csOut.AsSpan(0, csHit).SequenceEqual(rsOut.AsSpan(0, rsHit));
 
-            var (_, csNs) = BenchRunner.Measure(() => BenchRunner.Consume(csTree.Get(0x50000, 0x55000, ref csOut)), 20000);
-            var (_, rsNs) = BenchRunner.Measure(() => BenchRunner.Consume(rsTree.Get(0x50000, 0x55000, ref rsOut)), 20000);
+            // Test exact start lookup (including duplicate keys & large overlap sets > 32 items)
+            csTree.Add(0x50000, 0x51800, 9999);
+            rsTree.Add(0x50000, 0x51800, 9999);
+            int csByStart = csTree.Get(0x50000, ref csOut);
+            int rsByStart = rsTree.Get(0x50000, ref rsOut);
+            parity &= csByStart == rsByStart && csByStart == 2 && csOut.AsSpan(0, csByStart).SequenceEqual(rsOut.AsSpan(0, rsByStart));
+
+            int csBigHit = csTree.Get(0x10000, 0x38000, ref csOut);
+            int rsBigHit = rsTree.Get(0x10000, 0x38000, ref rsOut);
+            parity &= csBigHit == rsBigHit && csBigHit > 32 && csOut.AsSpan(0, csBigHit).SequenceEqual(rsOut.AsSpan(0, rsBigHit));
+
+            csTree.Remove(0x50000, 9999);
+            rsTree.Remove(0x50000, 9999);
+
+            // Warm Tier-1 JIT before counterbalanced ABBA
+            for (int w = 0; w < 500; w++)
+            {
+                BenchRunner.Consume(csTree.Get(0x50000, 0x55000, ref csOut));
+                BenchRunner.Consume(rsTree.Get(0x50000, 0x55000, ref rsOut));
+            }
+
+            var (_, cs1) = BenchRunner.Measure(() => BenchRunner.Consume(csTree.Get(0x50000, 0x55000, ref csOut)), 20000);
+            var (_, rs1) = BenchRunner.Measure(() => BenchRunner.Consume(rsTree.Get(0x50000, 0x55000, ref rsOut)), 20000);
+            var (_, rs2) = BenchRunner.Measure(() => BenchRunner.Consume(rsTree.Get(0x50000, 0x55000, ref rsOut)), 20000);
+            var (_, cs2) = BenchRunner.Measure(() => BenchRunner.Consume(csTree.Get(0x50000, 0x55000, ref csOut)), 20000);
+            double csNs = 0.5 * (cs1 + cs2);
+            double rsNs = 0.5 * (rs1 + rs2);
             double sp = csNs / Math.Max(1.0, rsNs);
-            results.Add(new("ryu-interval-tree", "Query 500-node tree", parity, parity ? $"{csHit} overlaps" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
+            results.Add(new("ryu-interval-tree", "Query 500-node tree", parity, parity ? $"{csHit} overlaps C#=[{cs1:F0},{cs2:F0}] Rs=[{rs1:F0},{rs2:F0}]" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
         }
 
         public static void RunMemoryPageTable(List<BenchCaseResult> results)
@@ -109,21 +134,67 @@ namespace RyurustBench
                 if (csPt.Read(va) != rsPt.Read(va)) parity = false;
             }
 
-            var (_, csNs) = BenchRunner.Measure(() =>
+            // Inline IsRangeNonZero / IsContiguous edge-case & L3 boundary parity against Rust FFI
+            IntPtr ptHandle = NativeMemoryPageTable.Create();
+            unsafe
+            {
+                nint* ptL0 = NativeMemoryPageTable.GetL0Ptr(ptHandle);
+                NativeMemoryPageTable.MapRange(ptHandle, 0x100FF_C000UL, 16 * 4096UL, 0x8000_0000UL);
+                ulong[] testCounts = [0, 1, 2, 16, 64, 128];
+                foreach (ulong cnt in testCounts)
+                {
+                    if (NativeMemoryPageTable.IsRangeNonZero(ptHandle, 0x100FF_C000UL, cnt) != NativeMemoryPageTable.IsRangeNonZeroInline(ptL0, 0x100FF_C000UL, cnt) ||
+                        NativeMemoryPageTable.IsContiguous(ptHandle, 0x100FF_C000UL, cnt) != NativeMemoryPageTable.IsContiguousInline(ptL0, 0x100FF_C000UL, cnt))
+                    {
+                        parity = false;
+                    }
+                }
+                // Punch 1-page hole across L3 boundary (page 511->512)
+                NativeMemoryPageTable.Unmap(ptHandle, 0x10100_0000UL);
+                if (NativeMemoryPageTable.IsRangeNonZeroInline(ptL0, 0x100FF_C000UL, 16) ||
+                    NativeMemoryPageTable.IsContiguousInline(ptL0, 0x100FF_C000UL, 16) ||
+                    NativeMemoryPageTable.IsContiguousInline(ptL0, 0x100FF_F000UL, 3) ||
+                    !NativeMemoryPageTable.IsContiguousInline(ptL0, 0x100FF_C000UL, 4))
+                {
+                    parity = false;
+                }
+            }
+            NativeMemoryPageTable.Destroy(ptHandle);
+
+            Action csReadAct = () =>
             {
                 ulong sum = 0;
                 for (ulong i = 0; i < 256; i++) sum += csPt.Read(0x1000_0000UL + i * 0x1000);
                 BenchRunner.Consume(sum);
-            }, 5000);
-            var (_, rsNs) = BenchRunner.Measure(() =>
+            };
+            Action rsReadAct = () =>
             {
                 ulong sum = 0;
                 for (ulong i = 0; i < 256; i++) sum += rsPt.Read(0x1000_0000UL + i * 0x1000);
                 BenchRunner.Consume(sum);
-            }, 5000);
+            };
+
+            for (int w = 0; w < 1000; w++)
+            {
+                csReadAct();
+                rsReadAct();
+            }
+            System.Threading.Thread.Sleep(50);
+            for (int w = 0; w < 500; w++)
+            {
+                csReadAct();
+                rsReadAct();
+            }
+
+            var (_, rCs1) = BenchRunner.Measure(csReadAct, 5000);
+            var (_, rRs1) = BenchRunner.Measure(rsReadAct, 5000);
+            var (_, rRs2) = BenchRunner.Measure(rsReadAct, 5000);
+            var (_, rCs2) = BenchRunner.Measure(csReadAct, 5000);
+            double csNs = 0.5 * (rCs1 + rCs2);
+            double rsNs = 0.5 * (rRs1 + rRs2);
 
             double sp = csNs / Math.Max(1.0, rsNs);
-            results.Add(new("ryu-memory-pagetable", "Read 256 VAs", parity, parity ? "exact" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
+            results.Add(new("ryu-memory-pagetable", "Read 256 VAs", parity, parity ? $"exact C#=[{rCs1:F0},{rCs2:F0}] Rs=[{rRs1:F0},{rRs2:F0}]" : "mismatch", csNs, rsNs, sp, sp > 1.05 ? "keep" : "disable"));
 
             // ABBA end-to-end AddressSpaceManager test: 16 MiB (4096 pages) in 8 physical chunks.
             const ulong totalSize = 16UL * 1024 * 1024;

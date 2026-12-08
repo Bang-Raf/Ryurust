@@ -134,6 +134,7 @@ namespace Ryujinx.HLE.HOS.Kernel.Threading
 
         public static void Schedule(IntPtr state, int prio, int core, ulong threadId)
         {
+            if (state == IntPtr.Zero || !IsAvailable) return;
             if (RyurustRuntime.StatsEnabled)
             {
                 RyurustRuntime.RecordCall(_runtimeId);
@@ -144,6 +145,7 @@ namespace Ryujinx.HLE.HOS.Kernel.Threading
 
         public static void SchedulePrepend(IntPtr state, int prio, int core, ulong threadId)
         {
+            if (state == IntPtr.Zero || !IsAvailable) return;
             if (RyurustRuntime.StatsEnabled)
             {
                 RyurustRuntime.RecordCall(_runtimeId);
@@ -152,19 +154,19 @@ namespace Ryujinx.HLE.HOS.Kernel.Threading
             _schedulePrepend(state, (uint)prio, (uint)core, threadId);
         }
 
-        public static void Unschedule(IntPtr state, int prio, int core, ulong threadId) => _unschedule(state, (uint)prio, (uint)core, threadId);
-        public static ulong Reschedule(IntPtr state, int prio, int core, ulong threadId) => _reschedule(state, (uint)prio, (uint)core, threadId);
-        public static void Suggest(IntPtr state, int prio, int core, ulong threadId) => _suggest(state, (uint)prio, (uint)core, threadId);
-        public static void Unsuggest(IntPtr state, int prio, int core, ulong threadId) => _unsuggest(state, (uint)prio, (uint)core, threadId);
-        public static void TransferToCore(IntPtr state, int prio, int srcCore, int dstCore, ulong threadId) => _transferToCore(state, (uint)prio, srcCore, dstCore, threadId);
-        public static ulong FirstScheduled(IntPtr state, int core) => _firstScheduled(state, (uint)core);
-        public static ulong FirstSuggested(IntPtr state, int core) => _firstSuggested(state, (uint)core);
-        public static ulong ElementAtScheduled(IntPtr state, int core, int index) => _elementAtScheduled(state, (uint)core, (uint)index);
-        public static ulong DynamicPrioFirst(IntPtr state, int core, int prio) => _dynamicPrioFirst(state, (uint)core, (uint)prio);
-        public static bool HasScheduled(IntPtr state, int core) => _hasScheduled(state, (uint)core) != 0;
-        public static bool HasSuggested(IntPtr state, int core) => _hasSuggested(state, (uint)core) != 0;
-        public static ulong GetScheduledMask(IntPtr state, int core) => _getScheduledMask(state, (uint)core);
-        public static ulong GetSuggestedMask(IntPtr state, int core) => _getSuggestedMask(state, (uint)core);
+        public static void Unschedule(IntPtr state, int prio, int core, ulong threadId) { if (state != IntPtr.Zero && IsAvailable) _unschedule(state, (uint)prio, (uint)core, threadId); }
+        public static ulong Reschedule(IntPtr state, int prio, int core, ulong threadId) => (state != IntPtr.Zero && IsAvailable) ? _reschedule(state, (uint)prio, (uint)core, threadId) : 0;
+        public static void Suggest(IntPtr state, int prio, int core, ulong threadId) { if (state != IntPtr.Zero && IsAvailable) _suggest(state, (uint)prio, (uint)core, threadId); }
+        public static void Unsuggest(IntPtr state, int prio, int core, ulong threadId) { if (state != IntPtr.Zero && IsAvailable) _unsuggest(state, (uint)prio, (uint)core, threadId); }
+        public static void TransferToCore(IntPtr state, int prio, int srcCore, int dstCore, ulong threadId) { if (state != IntPtr.Zero && IsAvailable) _transferToCore(state, (uint)prio, srcCore, dstCore, threadId); }
+        public static ulong FirstScheduled(IntPtr state, int core) => (state != IntPtr.Zero && IsAvailable) ? _firstScheduled(state, (uint)core) : 0;
+        public static ulong FirstSuggested(IntPtr state, int core) => (state != IntPtr.Zero && IsAvailable) ? _firstSuggested(state, (uint)core) : 0;
+        public static ulong ElementAtScheduled(IntPtr state, int core, int index) => (state != IntPtr.Zero && IsAvailable) ? _elementAtScheduled(state, (uint)core, (uint)index) : 0;
+        public static ulong DynamicPrioFirst(IntPtr state, int core, int prio) => (state != IntPtr.Zero && IsAvailable) ? _dynamicPrioFirst(state, (uint)core, (uint)prio) : 0;
+        public static bool HasScheduled(IntPtr state, int core) => state != IntPtr.Zero && IsAvailable && _hasScheduled(state, (uint)core) != 0;
+        public static bool HasSuggested(IntPtr state, int core) => state != IntPtr.Zero && IsAvailable && _hasSuggested(state, (uint)core) != 0;
+        public static ulong GetScheduledMask(IntPtr state, int core) => (state != IntPtr.Zero && IsAvailable) ? _getScheduledMask(state, (uint)core) : 0;
+        public static ulong GetSuggestedMask(IntPtr state, int core) => (state != IntPtr.Zero && IsAvailable) ? _getSuggestedMask(state, (uint)core) : 0;
 
         public static int ExportScheduled(IntPtr state, int core, Span<ulong> outBuf)
         {

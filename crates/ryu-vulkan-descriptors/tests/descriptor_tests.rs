@@ -4,7 +4,7 @@ use ryu_vulkan_descriptors::RyuDescriptorState;
 
 #[test]
 fn test_version() {
-    assert_eq!(ryu_vulkan_descriptors_version(), 0x0001_0000);
+    assert_eq!(ryu_vulkan_descriptors_version(), 0x0001_0001);
 }
 
 #[test]

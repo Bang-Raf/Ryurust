@@ -30,3 +30,18 @@ pub struct RyuDescriptorImageInfo {
     pub image_layout: u32,
     pub _pad: u32,
 }
+
+/// Contiguous descriptor range `(binding, count)` consumed by [`crate::ffi::ryu_vk_desc_pack_segments`].
+#[repr(C)]
+#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+pub struct RyuTemplateSegment {
+    pub binding: u32,
+    pub count: u32,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<RyuTemplateSegment>() == 8);
+    assert!(std::mem::align_of::<RyuTemplateSegment>() == 4);
+    assert!(std::mem::offset_of!(RyuTemplateSegment, binding) == 0);
+    assert!(std::mem::offset_of!(RyuTemplateSegment, count) == 4);
+};

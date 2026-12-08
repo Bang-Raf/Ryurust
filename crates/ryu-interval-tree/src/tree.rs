@@ -36,21 +36,38 @@ impl Interval {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Node {
-    start: u64,
-    end: u64,
-    value: u64,
+/// Packed AVL interval tree node stored contiguously in `FlatIntervalTree::nodes` (`48` bytes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RyuIntervalNode {
+    pub start: u64,
+    pub end: u64,
+    pub value: u64,
     /// Largest `end` of any interval in the subtree rooted at this node.
-    max_end: u64,
+    pub max_end: u64,
     /// Left child, or the next free slot while this node is on the free list.
-    left: u32,
-    right: u32,
+    pub left: u32,
+    pub right: u32,
     /// Height of the subtree rooted here (a leaf has height 1).
-    height: u8,
+    pub height: u8,
+    pub _pad: [u8; 7],
 }
 
-impl Node {
+const _: () = {
+    assert!(std::mem::size_of::<RyuIntervalNode>() == 48);
+    assert!(std::mem::align_of::<RyuIntervalNode>() == 8);
+    assert!(std::mem::offset_of!(RyuIntervalNode, start) == 0);
+    assert!(std::mem::offset_of!(RyuIntervalNode, end) == 8);
+    assert!(std::mem::offset_of!(RyuIntervalNode, value) == 16);
+    assert!(std::mem::offset_of!(RyuIntervalNode, max_end) == 24);
+    assert!(std::mem::offset_of!(RyuIntervalNode, left) == 32);
+    assert!(std::mem::offset_of!(RyuIntervalNode, right) == 36);
+    assert!(std::mem::offset_of!(RyuIntervalNode, height) == 40);
+};
+
+type Node = RyuIntervalNode;
+
+impl RyuIntervalNode {
     #[inline(always)]
     fn key(&self) -> (u64, u64, u64) {
         (self.start, self.end, self.value)
@@ -109,6 +126,18 @@ impl FlatIntervalTree {
 
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// Returns `(nodes_ptr, nodes_len, root_index)` for direct lock-free read-only
+    /// arena inspection across FFI. The pointer remains valid only until the next
+    /// mutation (`insert`, `remove`, `clear`, or `drop`).
+    #[inline(always)]
+    pub fn arena_view(&self) -> (*const RyuIntervalNode, usize, u32) {
+        if self.nodes.is_empty() {
+            (std::ptr::null(), 0, self.root)
+        } else {
+            (self.nodes.as_ptr(), self.nodes.len(), self.root)
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -365,6 +394,7 @@ impl FlatIntervalTree {
             left: NIL,
             right: NIL,
             height: 1,
+            _pad: [0; 7],
         };
         if self.free_head != NIL {
             let idx = self.free_head;

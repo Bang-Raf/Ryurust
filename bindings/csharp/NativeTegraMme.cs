@@ -20,16 +20,18 @@ namespace Ryujinx.Graphics.Gpu.Engine.MME
         Overflow = 1 << 0,
         StepLimit = 1 << 1,
         ReadRegAfterSend = 1 << 2,
+        NeedsFallback = 1 << 3,
     }
 
     public static unsafe class NativeTegraMme
     {
         private const string LibraryName = "ryu_tegra_mme";
-        internal const bool DefaultOptimal = false;
+        internal const bool DefaultOptimal = true;
 
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, int, int*, nuint, int*, nuint, NativeMmeMethodCall*, nuint, nuint*, int> _execute;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, int, int*, nuint, int*, nuint, NativeMmeMethodCall*, nuint, nuint*, nuint*, uint*, int> _executeV2;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, uint> _matchHle;
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -52,6 +54,7 @@ namespace Ryujinx.Graphics.Gpu.Engine.MME
                     _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_tegra_mme_version");
                     _execute = (delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, int, int*, nuint, int*, nuint, NativeMmeMethodCall*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_mme_execute");
                     _executeV2 = (delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, int, int*, nuint, int*, nuint, NativeMmeMethodCall*, nuint, nuint*, nuint*, uint*, int>)GetExportPtr(handle, "ryu_mme_execute_v2");
+                    _matchHle = (delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, uint>)GetExportPtr(handle, "ryu_mme_match_hle");
 
                     if (_version != null)
                     {
@@ -61,7 +64,8 @@ namespace Ryujinx.Graphics.Gpu.Engine.MME
                     _loaded = _version != null
                         && _execute != null
                         && _executeV2 != null
-                        && version >= 0x00010000;
+                        && _matchHle != null
+                        && version >= 0x00010002;
                 }
             }
             catch (Exception e)
@@ -116,6 +120,20 @@ namespace Ryujinx.Graphics.Gpu.Engine.MME
                 }
             }
             return false;
+        }
+
+        public static uint TryMatchHle(ReadOnlySpan<int> code)
+        {
+            if (!IsAvailable || code.IsEmpty)
+            {
+                return 0;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (int* pCode = code)
+            {
+                return _matchHle(pCode, (nuint)code.Length);
+            }
         }
     }
 }

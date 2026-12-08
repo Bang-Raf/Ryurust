@@ -515,6 +515,11 @@ pub unsafe extern "C" fn ryu_dsp_multi_tap_biquad_filter(
     DSP_STATUS_OK
 }
 
+/// Executes a batch of DSP commands across `mix_buffers`.
+///
+/// Returns `>= 0` (number of executed commands; `0` when any dimension/count is `0`) on success,
+/// or a negative `DSP_STATUS_*` error code on failure.
+///
 /// # Safety
 /// `buffers` must be valid for reads and writes of `buffer_count * sample_count` floats and
 /// `commands` for reads of `command_count` entries. `states` may be null, otherwise it must be
@@ -539,11 +544,21 @@ pub unsafe extern "C" fn ryu_dsp_process_command_batch(
         return DSP_STATUS_OK;
     }
 
-    // A product that overflows cannot describe a real buffer; reject it instead of building
-    // an oversized slice.
+    // A product that overflows `isize::MAX` bytes or `i32::MAX` commands cannot be returned or sliced.
     let Some(total_floats) = buffer_count.checked_mul(sample_count) else {
         return DSP_STATUS_INVALID_ARGUMENT;
     };
+    if command_count > i32::MAX as usize
+        || total_floats > (isize::MAX as usize) / std::mem::size_of::<f32>()
+        || command_count > (isize::MAX as usize) / std::mem::size_of::<DspCommandEntry>()
+        || (!states.is_null()
+            && state_count > (isize::MAX as usize) / std::mem::size_of::<BiquadFilterState>())
+        || (!last_samples.is_null()
+            && last_samples_count > (isize::MAX as usize) / std::mem::size_of::<f32>())
+    {
+        return DSP_STATUS_INVALID_ARGUMENT;
+    }
+
     let mix_slice = slice::from_raw_parts_mut(buffers, total_floats);
     let cmd_slice = slice::from_raw_parts(commands, command_count);
 
@@ -567,7 +582,7 @@ pub unsafe extern "C" fn ryu_dsp_process_command_batch(
         states_slice,
         ls_slice,
     ) {
-        Ok(count) => count as i32,
+        Ok(count) => i32::try_from(count).unwrap_or(DSP_STATUS_INVALID_ARGUMENT),
         Err(err) => err,
     }
 }

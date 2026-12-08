@@ -15,7 +15,7 @@ usage() {
     exit 1
 }
 
-BASELINE_VER="0.2.0"
+BASELINE_VER="0.3.0"
 FRAMES=120
 POSITIONAL=()
 

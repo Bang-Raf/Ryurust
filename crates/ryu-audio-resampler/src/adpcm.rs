@@ -67,6 +67,38 @@ pub fn decode_adpcm(
         return 0;
     }
 
+    let max_avail = (end_sample_offset - start_sample_offset - offset).max(0);
+    let decoded_count = (count as usize).min(max_avail as usize).min(output.len());
+    let nibbles = get_nibbles_from_sample_count((offset + start_sample_offset).max(0) as usize);
+    let start_byte = nibbles / 2;
+    if start_byte >= input.len() {
+        return 0;
+    }
+
+    decode_adpcm_sliced(
+        output,
+        &input[start_byte..],
+        nibbles,
+        decoded_count,
+        coefficients,
+        loop_context,
+    ) as i32
+}
+
+/// Decodes up to `max_samples` ADPCM samples starting directly from an already-sliced
+/// guest buffer beginning at byte `initial_nibbles / 2`.
+pub fn decode_adpcm_sliced(
+    output: &mut [i16],
+    target_input: &[u8],
+    initial_nibbles: usize,
+    max_samples: usize,
+    coefficients: &[i16],
+    loop_context: &mut AdpcmLoopContext,
+) -> usize {
+    if target_input.is_empty() || max_samples == 0 || output.is_empty() {
+        return 0;
+    }
+
     let mut pred_scale = loop_context.pred_scale as u8;
     let mut scale = pred_scale & 0x0F;
     let mut coefficient_index = (pred_scale >> 4) & 0x0F;
@@ -76,18 +108,10 @@ pub fn decode_adpcm(
     let mut coeff0 = get_coefficient(coefficients, (coefficient_index as usize) * 2);
     let mut coeff1 = get_coefficient(coefficients, (coefficient_index as usize) * 2 + 1);
 
-    let max_avail = (end_sample_offset - start_sample_offset - offset).max(0);
-    let decoded_count = (count as usize).min(max_avail as usize).min(output.len());
-    let mut nibbles = get_nibbles_from_sample_count((offset + start_sample_offset).max(0) as usize);
-    let mut remaining = decoded_count;
-    let mut output_idx = 0;
-
-    let start_byte = nibbles / 2;
-    if start_byte >= input.len() {
-        return 0;
-    }
-    let target_input = &input[start_byte..];
-    let mut input_idx = 0;
+    let mut nibbles = initial_nibbles;
+    let mut remaining = max_samples.min(output.len());
+    let mut output_idx = 0usize;
+    let mut input_idx = 0usize;
 
     while remaining > 0 && input_idx < target_input.len() {
         let samples_count = if nibbles.is_multiple_of(NIBBLES_PER_FRAME) {
@@ -100,13 +124,13 @@ pub fn decode_adpcm(
             coeff0 = get_coefficient(coefficients, (coefficient_index as usize) * 2);
             coeff1 = get_coefficient(coefficients, (coefficient_index as usize) * 2 + 1);
 
-            nibbles += 2;
+            nibbles = nibbles.wrapping_add(2);
             remaining.min(SAMPLES_PER_FRAME)
         } else {
             1
         };
 
-        let scale_fixed = (1 << FIXED_POINT_PRECISION) << scale;
+        let scale_fixed = (1i32 << FIXED_POINT_PRECISION).wrapping_shl(scale as u32);
 
         if samples_count < SAMPLES_PER_FRAME {
             for _ in 0..samples_count {
@@ -122,12 +146,16 @@ pub fn decode_adpcm(
                     (value as i8) >> 4
                 } as i32;
 
-                nibbles += 1;
+                nibbles = nibbles.wrapping_add(1);
 
-                let prediction =
-                    (coeff0 as i32) * (history0 as i32) + (coeff1 as i32) * (history1 as i32);
-                let sample =
-                    (sample_val * scale_fixed + prediction + 1024) >> FIXED_POINT_PRECISION;
+                let prediction = (coeff0 as i32)
+                    .wrapping_mul(history0 as i32)
+                    .wrapping_add((coeff1 as i32).wrapping_mul(history1 as i32));
+                let sample = sample_val
+                    .wrapping_mul(scale_fixed)
+                    .wrapping_add(prediction)
+                    .wrapping_add(1024)
+                    >> FIXED_POINT_PRECISION;
                 let sat = saturate(sample);
 
                 history1 = history0;
@@ -151,13 +179,24 @@ pub fn decode_adpcm(
                 let sample0_val = ((value as i8) >> 4) as i32;
                 let sample1_val = (((value as i8) << 4) >> 4) as i32;
 
-                let pred0 =
-                    (coeff0 as i32) * (history0 as i32) + (coeff1 as i32) * (history1 as i32);
-                let s0 = (sample0_val * scale_fixed + pred0 + 1024) >> FIXED_POINT_PRECISION;
+                let pred0 = (coeff0 as i32)
+                    .wrapping_mul(history0 as i32)
+                    .wrapping_add((coeff1 as i32).wrapping_mul(history1 as i32));
+                let s0 = sample0_val
+                    .wrapping_mul(scale_fixed)
+                    .wrapping_add(pred0)
+                    .wrapping_add(1024)
+                    >> FIXED_POINT_PRECISION;
                 let sat0 = saturate(s0);
 
-                let pred1 = (coeff0 as i32) * (sat0 as i32) + (coeff1 as i32) * (history0 as i32);
-                let s1 = (sample1_val * scale_fixed + pred1 + 1024) >> FIXED_POINT_PRECISION;
+                let pred1 = (coeff0 as i32)
+                    .wrapping_mul(sat0 as i32)
+                    .wrapping_add((coeff1 as i32).wrapping_mul(history0 as i32));
+                let s1 = sample1_val
+                    .wrapping_mul(scale_fixed)
+                    .wrapping_add(pred1)
+                    .wrapping_add(1024)
+                    >> FIXED_POINT_PRECISION;
                 let sat1 = saturate(s1);
 
                 history1 = sat0;
@@ -168,7 +207,7 @@ pub fn decode_adpcm(
                 output_idx += 2;
             }
 
-            nibbles += SAMPLES_PER_FRAME;
+            nibbles = nibbles.wrapping_add(SAMPLES_PER_FRAME);
             remaining = remaining.saturating_sub(SAMPLES_PER_FRAME);
         }
     }
@@ -177,5 +216,5 @@ pub fn decode_adpcm(
     loop_context.history0 = history0;
     loop_context.history1 = history1;
 
-    output_idx as i32
+    output_idx
 }

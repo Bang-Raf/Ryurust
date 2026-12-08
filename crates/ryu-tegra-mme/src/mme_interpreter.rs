@@ -1,3 +1,4 @@
+/// Single emitted Maxwell GPU register write produced by MME execution.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MmeMethodCall {
@@ -5,9 +6,14 @@ pub struct MmeMethodCall {
     pub value: i32,
 }
 
+/// Output `out_calls` capacity exceeded during MME execution.
 pub const MME_FLAG_OVERFLOW: u32 = 1 << 0;
+/// Execution hit `MME_MAX_STEPS` without returning.
 pub const MME_FLAG_STEP_LIMIT: u32 = 1 << 1;
+/// Macro read a GPU register after already emitting a method write.
 pub const MME_FLAG_READ_REG_AFTER_SEND: u32 = 1 << 2;
+/// Execution encountered an unemulated op, missing register bank, negative target, or out-of-bounds PC.
+pub const MME_FLAG_NEEDS_FALLBACK: u32 = 1 << 3;
 
 pub struct MmeInterpreter {
     gprs: [i32; 8],
@@ -16,12 +22,15 @@ pub struct MmeInterpreter {
     carry: bool,
     op_code: i32,
     pipe_op: i32,
+    op_code_oob: bool,
+    pipe_op_oob: bool,
     ignore_exit_flag: bool,
     pc: usize,
     last_run_hit_step_limit: bool,
     last_run_overflowed: bool,
     has_sent_method: bool,
     last_run_read_reg_after_send: bool,
+    last_run_needs_fallback: bool,
     last_fifo_pos: usize,
 }
 
@@ -47,12 +56,15 @@ impl MmeInterpreter {
             carry: false,
             op_code: 0,
             pipe_op: 0,
+            op_code_oob: false,
+            pipe_op_oob: false,
             ignore_exit_flag: false,
             pc: 0,
             last_run_hit_step_limit: false,
             last_run_overflowed: false,
             has_sent_method: false,
             last_run_read_reg_after_send: false,
+            last_run_needs_fallback: false,
             last_fifo_pos: 0,
         }
     }
@@ -64,23 +76,29 @@ impl MmeInterpreter {
         self.carry = false;
         self.op_code = 0;
         self.pipe_op = 0;
+        self.op_code_oob = false;
+        self.pipe_op_oob = false;
         self.ignore_exit_flag = false;
         self.pc = 0;
         self.last_run_hit_step_limit = false;
         self.last_run_overflowed = false;
         self.has_sent_method = false;
         self.last_run_read_reg_after_send = false;
+        self.last_run_needs_fallback = false;
         self.last_fifo_pos = 0;
     }
 
     #[inline(always)]
     fn fetch_op_code(&mut self, code: &[i32]) {
         self.op_code = self.pipe_op;
+        self.op_code_oob = self.pipe_op_oob;
         if self.pc < code.len() {
             self.pipe_op = code[self.pc];
+            self.pipe_op_oob = false;
             self.pc += 1;
         } else {
             self.pipe_op = 0;
+            self.pipe_op_oob = true;
             self.pc += 1;
         }
     }
@@ -272,8 +290,17 @@ impl MmeInterpreter {
         let base_addr = (self.pc as i32).wrapping_sub(1);
 
         self.fetch_op_code(code);
+        if self.op_code_oob {
+            self.last_run_needs_fallback = true;
+            return false;
+        }
 
         if (self.op_code & 7) < 7 {
+            let op = self.op_code & 7;
+            if op == 6 || (op == 5 && registers.is_empty()) {
+                self.last_run_needs_fallback = true;
+                return false;
+            }
             let asg_op = (self.op_code >> 4) & 7;
             let result = self.get_alu_result(registers);
 
@@ -336,6 +363,9 @@ impl MmeInterpreter {
 
             if taken {
                 let target = base_addr.wrapping_add(self.get_imm());
+                if target < 0 {
+                    self.last_run_needs_fallback = true;
+                }
                 self.pc = target.max(0) as usize;
 
                 let no_delays = (self.op_code & 0x20) != 0;
@@ -412,22 +442,25 @@ impl MmeInterpreter {
             ) {
                 break;
             }
-            if self.pc > code.len() + 1000 {
+            if self.pc > code.len().saturating_add(1000) {
                 // Ran far past the end of the code: only zero opcodes (no exit, no branch)
-                // can follow, so stop early instead of burning the whole step budget.
+                // can follow, so stop early and mark for host fallback on bounded slices.
+                self.last_run_needs_fallback = true;
                 break;
             }
         }
 
-        // Delay slot final instruction execution
-        self.step(
-            code,
-            registers,
-            fifo,
-            &mut fifo_pos,
-            out_calls,
-            &mut out_pos,
-        );
+        // Delay slot final instruction execution (skipped if macro already needs host fallback)
+        if !self.last_run_needs_fallback {
+            self.step(
+                code,
+                registers,
+                fifo,
+                &mut fifo_pos,
+                out_calls,
+                &mut out_pos,
+            );
+        }
 
         self.last_fifo_pos = fifo_pos;
         out_pos
@@ -436,7 +469,7 @@ impl MmeInterpreter {
     /// Runs a macro and returns `(calls_emitted, fifo_words_consumed, status_flags)`.
     ///
     /// `status_flags` is a bitmask of [`MME_FLAG_OVERFLOW`], [`MME_FLAG_STEP_LIMIT`],
-    /// and [`MME_FLAG_READ_REG_AFTER_SEND`].
+    /// [`MME_FLAG_READ_REG_AFTER_SEND`], and [`MME_FLAG_NEEDS_FALLBACK`].
     pub fn execute_v2(
         &mut self,
         code: &[i32],
@@ -455,6 +488,9 @@ impl MmeInterpreter {
         }
         if self.last_run_read_reg_after_send {
             flags |= MME_FLAG_READ_REG_AFTER_SEND;
+        }
+        if self.last_run_needs_fallback {
+            flags |= MME_FLAG_NEEDS_FALLBACK;
         }
         (emitted, self.last_fifo_pos, flags)
     }

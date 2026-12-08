@@ -1,7 +1,7 @@
 use crate::tree::*;
 use std::slice;
 
-pub const RYU_INTERVAL_TREE_VERSION: u32 = 0x0001_0000;
+pub const RYU_INTERVAL_TREE_VERSION: u32 = 0x0001_0001;
 
 #[no_mangle]
 pub extern "C" fn ryu_interval_tree_version() -> u32 {
@@ -158,5 +158,86 @@ pub unsafe extern "C" fn ryu_interval_tree_len(tree: *const FlatIntervalTree) ->
         t.len()
     } else {
         0
+    }
+}
+
+/// Returns the read-only node arena pointer and writes the arena slot count and
+/// current root node index (`u32::MAX` when empty) for inline queries without P/Invoke.
+///
+/// # Safety
+/// `tree` must be null or a live handle from `ryu_interval_tree_create`. Non-null
+/// `out_arena_len` / `out_root` must be valid for writes. The returned pointer is
+/// invalidated by any subsequent mutating call (`insert`, `remove`, `clear`, `destroy`).
+#[no_mangle]
+pub unsafe extern "C" fn ryu_interval_tree_arena_view(
+    tree: *const FlatIntervalTree,
+    out_arena_len: *mut usize,
+    out_root: *mut u32,
+) -> *const RyuIntervalNode {
+    if let Some(t) = tree.as_ref() {
+        let (ptr, arena_len, root) = t.arena_view();
+        if !out_arena_len.is_null() {
+            *out_arena_len = arena_len;
+        }
+        if !out_root.is_null() {
+            *out_root = root;
+        }
+        ptr
+    } else {
+        if !out_arena_len.is_null() {
+            *out_arena_len = 0;
+        }
+        if !out_root.is_null() {
+            *out_root = u32::MAX;
+        }
+        std::ptr::null()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::{null, null_mut};
+
+    #[test]
+    fn arena_view_handles_null_and_mutations() {
+        let mut len = 99usize;
+        let mut root = 99u32;
+        // SAFETY: passing null tree with valid out pointers is explicitly supported.
+        unsafe {
+            let p = ryu_interval_tree_arena_view(null(), &mut len, &mut root);
+            assert!(p.is_null());
+            assert_eq!(len, 0);
+            assert_eq!(root, u32::MAX);
+        }
+
+        let tree = ryu_interval_tree_create();
+        assert!(!tree.is_null());
+        // SAFETY: `tree` is a live handle just allocated above and freed below.
+        unsafe {
+            assert!(ryu_interval_tree_arena_view(tree, &mut len, &mut root).is_null());
+            assert_eq!(len, 0);
+            assert_eq!(root, u32::MAX);
+
+            for i in 0..64u64 {
+                ryu_interval_tree_insert(tree, i * 0x1000, i * 0x1000 + 0x1800, i + 10);
+            }
+            let ptr = ryu_interval_tree_arena_view(tree, &mut len, &mut root);
+            assert!(!ptr.is_null());
+            assert_eq!(len, 64);
+            assert!((root as usize) < len);
+
+            assert_eq!(
+                ryu_interval_tree_remove(tree, 5 * 0x1000, 5 * 0x1000 + 0x1800, 15),
+                1
+            );
+            let _ = ryu_interval_tree_arena_view(tree, &mut len, &mut root);
+            assert!((root as usize) < len);
+
+            ryu_interval_tree_clear(tree);
+            assert!(ryu_interval_tree_arena_view(tree, null_mut(), &mut root).is_null());
+            assert_eq!(root, u32::MAX);
+            ryu_interval_tree_destroy(tree);
+        }
     }
 }

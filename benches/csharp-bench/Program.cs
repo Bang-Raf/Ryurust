@@ -10,22 +10,32 @@ namespace RyurustBench
     {
         public static int Main(string[] args)
         {
-            Environment.SetEnvironmentVariable("RYURUST_MODE", "all");
-
-            string filterCrate = null;
+            HashSet<string> filterCrates = null;
             string jsonOut = null;
+            string modeOverride = null;
 
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--crate" && i + 1 < args.Length)
                 {
-                    filterCrate = args[++i].Trim().ToLowerInvariant().Replace('_', '-');
+                    filterCrates ??= new HashSet<string>(StringComparer.Ordinal);
+                    foreach (string part in args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        filterCrates.Add(part.ToLowerInvariant().Replace('_', '-'));
+                    }
+                }
+                else if (args[i] == "--mode" && i + 1 < args.Length)
+                {
+                    modeOverride = args[++i].Trim().ToLowerInvariant();
                 }
                 else if (args[i] == "--json" && i + 1 < args.Length)
                 {
                     jsonOut = args[++i];
                 }
             }
+
+            // Must be set before any static constructor initializes RyurustRuntime.Mode.
+            Environment.SetEnvironmentVariable("RYURUST_MODE", string.IsNullOrEmpty(modeOverride) ? "all" : modeOverride);
 
             RegisterNativeResolver();
 
@@ -69,7 +79,7 @@ namespace RyurustBench
             var results = new List<BenchCaseResult>();
             foreach (var (crate, run) in suites)
             {
-                if (filterCrate != null && crate != filterCrate)
+                if (filterCrates != null && !filterCrates.Contains(crate))
                 {
                     continue;
                 }

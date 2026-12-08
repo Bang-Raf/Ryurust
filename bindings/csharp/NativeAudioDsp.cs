@@ -229,7 +229,7 @@ namespace Ryujinx.Audio.Renderer.Dsp
                     pSt,
                     (nuint)states.Length,
                     pLast,
-                    (nuint)lastSamples.Length) == 0;
+                    (nuint)lastSamples.Length) >= 0;
             }
         }
     }

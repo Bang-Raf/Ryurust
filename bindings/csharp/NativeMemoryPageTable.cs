@@ -137,6 +137,160 @@ namespace Ryujinx.Memory
             return Volatile.Read(ref ((ulong*)l3)[l3Idx]);
         }
 
+        /// <summary>
+        /// Checks inline via volatile loads whether every page in `[startVa, startVa + pageCount * 4096)` is non-zero.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsRangeNonZeroInline(nint* l0, ulong startVa, ulong pageCount)
+        {
+            if (pageCount == 0)
+            {
+                return true;
+            }
+
+            const ulong PageIndexLimit = 1UL << 36;
+            ulong page = startVa >> 12;
+            if (page >= PageIndexLimit)
+            {
+                return true;
+            }
+
+            ulong end = PageIndexLimit - page < pageCount ? PageIndexLimit : page + pageCount;
+            while (page < end)
+            {
+                int l3Start = (int)(page & 0x1FFUL);
+                int l2Idx = (int)((page >> 9) & 0x1FFUL);
+                int l1Idx = (int)((page >> 18) & 0x1FFUL);
+                int l0Idx = (int)((page >> 27) & 0x1FFUL);
+
+                nint l1 = Volatile.Read(ref l0[l0Idx]);
+                if (l1 == 0)
+                {
+                    return false;
+                }
+
+                nint l2 = Volatile.Read(ref ((nint*)l1)[l1Idx]);
+                if (l2 == 0)
+                {
+                    return false;
+                }
+
+                nint l3 = Volatile.Read(ref ((nint*)l2)[l2Idx]);
+                if (l3 == 0)
+                {
+                    return false;
+                }
+
+                int l3Count = (int)Math.Min(512UL - (ulong)l3Start, end - page);
+                ulong* entries = (ulong*)l3 + l3Start;
+                for (int i = 0; i < l3Count; i++)
+                {
+                    if (Volatile.Read(ref entries[i]) == 0)
+                    {
+                        return false;
+                    }
+                }
+
+                page += (ulong)l3Count;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Checks inline via volatile loads whether `[startVa, startVa + pageCount * 4096)` maps contiguous host addresses.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsContiguousInline(nint* l0, ulong startVa, ulong pageCount)
+        {
+            if (pageCount <= 1)
+            {
+                return true;
+            }
+
+            const ulong PageIndexLimit = 1UL << 36;
+            ulong page = startVa >> 12;
+            if (page >= PageIndexLimit)
+            {
+                return true;
+            }
+
+            ulong end = PageIndexLimit - page < pageCount ? PageIndexLimit : page + pageCount;
+            bool hasExpected = false;
+            ulong expected = 0;
+
+            while (page < end)
+            {
+                int l3Start = (int)(page & 0x1FFUL);
+                int l2Idx = (int)((page >> 9) & 0x1FFUL);
+                int l1Idx = (int)((page >> 18) & 0x1FFUL);
+                int l0Idx = (int)((page >> 27) & 0x1FFUL);
+
+                nint l1 = Volatile.Read(ref l0[l0Idx]);
+                if (l1 == 0)
+                {
+                    ulong nextPage = Math.Min(((page >> 27) + 1) << 27, end);
+                    if ((nextPage - page) >= 2 || (hasExpected && expected != 0))
+                    {
+                        return false;
+                    }
+
+                    expected = 4096UL;
+                    hasExpected = true;
+                    page = nextPage;
+                    continue;
+                }
+
+                nint l2 = Volatile.Read(ref ((nint*)l1)[l1Idx]);
+                if (l2 == 0)
+                {
+                    ulong nextPage = Math.Min(((page >> 18) + 1) << 18, end);
+                    if ((nextPage - page) >= 2 || (hasExpected && expected != 0))
+                    {
+                        return false;
+                    }
+
+                    expected = 4096UL;
+                    hasExpected = true;
+                    page = nextPage;
+                    continue;
+                }
+
+                nint l3 = Volatile.Read(ref ((nint*)l2)[l2Idx]);
+                if (l3 == 0)
+                {
+                    ulong nextPage = Math.Min(((page >> 9) + 1) << 9, end);
+                    if ((nextPage - page) >= 2 || (hasExpected && expected != 0))
+                    {
+                        return false;
+                    }
+
+                    expected = 4096UL;
+                    hasExpected = true;
+                    page = nextPage;
+                    continue;
+                }
+
+                int l3Count = (int)Math.Min(512UL - (ulong)l3Start, end - page);
+                ulong* entries = (ulong*)l3 + l3Start;
+                for (int i = 0; i < l3Count; i++)
+                {
+                    ulong val = Volatile.Read(ref entries[i]);
+                    if (hasExpected && val != expected)
+                    {
+                        return false;
+                    }
+
+                    expected = unchecked(val + 4096UL);
+                    hasExpected = true;
+                }
+
+                page += (ulong)l3Count;
+            }
+
+            return true;
+        }
+
         public static ulong Read(IntPtr pt, ulong va)
         {
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);

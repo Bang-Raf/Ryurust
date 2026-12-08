@@ -111,31 +111,34 @@ namespace Ryujinx.Graphics.GAL.Multithreading
         public static void DestroySpanPool(IntPtr pool) { if (pool != IntPtr.Zero && _poolDestroy != null) _poolDestroy(pool); }
         public static nint SpanPoolInsert(IntPtr pool, byte* data, nuint size)
         {
+            if (pool == IntPtr.Zero || !IsAvailable) return -1;
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             return _poolInsert(pool, data, size);
         }
-        public static byte* SpanPoolGet(IntPtr pool, nuint size) => _poolGet(pool, size);
-        public static int SpanPoolAdvance(IntPtr pool, nuint size) => _poolAdvance(pool, size);
-        public static int SpanPoolReset(IntPtr pool) => _poolReset(pool);
+        public static byte* SpanPoolGet(IntPtr pool, nuint size) => (pool != IntPtr.Zero && IsAvailable) ? _poolGet(pool, size) : null;
+        public static int SpanPoolAdvance(IntPtr pool, nuint size) => (pool != IntPtr.Zero && IsAvailable) ? _poolAdvance(pool, size) : -1;
+        public static int SpanPoolReset(IntPtr pool) => (pool != IntPtr.Zero && IsAvailable) ? _poolReset(pool) : -1;
 
         public static IntPtr CreateSpsc(nuint capacity, nuint elementSize) => IsAvailable ? _spscCreate(capacity, elementSize) : IntPtr.Zero;
         public static void DestroySpsc(IntPtr queue) { if (queue != IntPtr.Zero && _spscDestroy != null) _spscDestroy(queue); }
 
         public static byte* SpscTryReservePtr(IntPtr queue)
         {
+            if (queue == IntPtr.Zero || !IsAvailable) return null;
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             return _spscTryReservePtr(queue);
         }
 
-        public static nuint SpscCommitEx(IntPtr queue) => _spscCommitEx(queue);
+        public static nuint SpscCommitEx(IntPtr queue) => (queue != IntPtr.Zero && IsAvailable) ? _spscCommitEx(queue) : 0;
 
         public static byte* SpscTryConsumePtr(IntPtr queue)
         {
+            if (queue == IntPtr.Zero || !IsAvailable) return null;
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             return _spscTryConsumePtr(queue);
         }
 
-        public static int SpscRelease(IntPtr queue) => _spscRelease(queue);
-        public static int SpscPendingCount(IntPtr queue) => _spscPendingCount(queue);
+        public static int SpscRelease(IntPtr queue) => (queue != IntPtr.Zero && IsAvailable) ? _spscRelease(queue) : -1;
+        public static int SpscPendingCount(IntPtr queue) => (queue != IntPtr.Zero && IsAvailable) ? _spscPendingCount(queue) : 0;
     }
 }

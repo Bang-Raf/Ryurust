@@ -2,7 +2,7 @@ use ryu_interval_tree::*;
 
 #[test]
 fn test_version() {
-    assert_eq!(ryu_interval_tree_version(), 0x0001_0000);
+    assert_eq!(ryu_interval_tree_version(), 0x0001_0001);
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn test_ffi_null_pointers() {
 #[test]
 fn test_version_constant() {
     assert_eq!(ryu_interval_tree_version(), RYU_INTERVAL_TREE_VERSION);
-    assert_eq!(RYU_INTERVAL_TREE_VERSION, 0x0001_0000);
+    assert_eq!(RYU_INTERVAL_TREE_VERSION, 0x0001_0001);
 }
 
 #[test]

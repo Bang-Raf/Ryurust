@@ -115,18 +115,20 @@ namespace Ryujinx.HLE.HOS.Kernel.Threading
 
         public static void UnsyncInsertWaiter(IntPtr reg, ulong address, ulong threadId, int priority)
         {
+            if (reg == IntPtr.Zero || !IsAvailable) return;
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             _unsyncInsertWaiter(reg, address, threadId, priority);
         }
 
         public static bool UnsyncRemoveWaiter(IntPtr reg, ulong address, ulong threadId) =>
-            _unsyncRemoveWaiter(reg, address, threadId) == 1;
+            reg != IntPtr.Zero && IsAvailable && _unsyncRemoveWaiter(reg, address, threadId) == 1;
 
         public static bool UnsyncUpdatePriority(IntPtr reg, ulong address, ulong threadId, int newPriority) =>
-            _unsyncUpdatePriority(reg, address, threadId, newPriority) == 1;
+            reg != IntPtr.Zero && IsAvailable && _unsyncUpdatePriority(reg, address, threadId, newPriority) == 1;
 
         public static int UnsyncWakeWaiters(IntPtr reg, ulong address, int count, Span<ulong> outWoken)
         {
+            if (reg == IntPtr.Zero || !IsAvailable) return 0;
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             fixed (ulong* pOut = outWoken)
             {
@@ -134,18 +136,18 @@ namespace Ryujinx.HLE.HOS.Kernel.Threading
             }
         }
 
-        public static int UnsyncGetWaiterCount(IntPtr reg, ulong address) => _unsyncGetWaiterCount(reg, address);
-        public static int UnsyncComputeModifyAddend(IntPtr reg, ulong address, int count) => _unsyncComputeModifyAddend(reg, address, count);
-        public static void UnsyncClear(IntPtr reg) => _unsyncClear(reg);
+        public static int UnsyncGetWaiterCount(IntPtr reg, ulong address) => (reg != IntPtr.Zero && IsAvailable) ? _unsyncGetWaiterCount(reg, address) : 0;
+        public static int UnsyncComputeModifyAddend(IntPtr reg, ulong address, int count) => (reg != IntPtr.Zero && IsAvailable) ? _unsyncComputeModifyAddend(reg, address, count) : 0;
+        public static void UnsyncClear(IntPtr reg) { if (reg != IntPtr.Zero && IsAvailable) _unsyncClear(reg); }
 
         public static IntPtr Create() => IsAvailable ? _create() : IntPtr.Zero;
         public static void Destroy(IntPtr reg) { if (reg != IntPtr.Zero && _destroy != null) _destroy(reg); }
-        public static void InsertWaiter(IntPtr reg, ulong address, ulong threadId, int priority) => _insertWaiter(reg, address, threadId, priority);
-        public static bool RemoveWaiter(IntPtr reg, ulong address, ulong threadId) => _removeWaiter(reg, address, threadId) == 1;
-        public static bool UpdatePriority(IntPtr reg, ulong address, ulong threadId, int newPriority) => _updatePriority(reg, address, threadId, newPriority) == 1;
-        public static int WakeWaiters(IntPtr reg, ulong address, int count, Span<ulong> outWoken) { fixed (ulong* pOut = outWoken) return _wakeWaiters(reg, address, count, pOut, (nuint)outWoken.Length); }
-        public static int GetWaiterCount(IntPtr reg, ulong address) => _getWaiterCount(reg, address);
-        public static int ComputeModifyAddend(IntPtr reg, ulong address, int count) => _computeModifyAddend(reg, address, count);
-        public static void Clear(IntPtr reg) => _clear(reg);
+        public static void InsertWaiter(IntPtr reg, ulong address, ulong threadId, int priority) { if (reg != IntPtr.Zero && IsAvailable) _insertWaiter(reg, address, threadId, priority); }
+        public static bool RemoveWaiter(IntPtr reg, ulong address, ulong threadId) => reg != IntPtr.Zero && IsAvailable && _removeWaiter(reg, address, threadId) == 1;
+        public static bool UpdatePriority(IntPtr reg, ulong address, ulong threadId, int newPriority) => reg != IntPtr.Zero && IsAvailable && _updatePriority(reg, address, threadId, newPriority) == 1;
+        public static int WakeWaiters(IntPtr reg, ulong address, int count, Span<ulong> outWoken) { if (reg == IntPtr.Zero || !IsAvailable) return 0; fixed (ulong* pOut = outWoken) return _wakeWaiters(reg, address, count, pOut, (nuint)outWoken.Length); }
+        public static int GetWaiterCount(IntPtr reg, ulong address) => (reg != IntPtr.Zero && IsAvailable) ? _getWaiterCount(reg, address) : 0;
+        public static int ComputeModifyAddend(IntPtr reg, ulong address, int count) => (reg != IntPtr.Zero && IsAvailable) ? _computeModifyAddend(reg, address, count) : 0;
+        public static void Clear(IntPtr reg) { if (reg != IntPtr.Zero && IsAvailable) _clear(reg); }
     }
 }

@@ -28,6 +28,13 @@ namespace Ryujinx.Graphics.Vulkan
             public uint Pad;
         }
 
+        [StructLayout(LayoutKind.Sequential, Size = 8)]
+        public struct RyuTemplateSegment
+        {
+            public uint Binding;
+            public uint Count;
+        }
+
         public const uint SetUniform = 0;
         public const uint SetStorage = 1;
         public const uint SetTexture = 2;
@@ -43,6 +50,7 @@ namespace Ryujinx.Graphics.Vulkan
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint*, NativeDescriptorImageInfo*, nuint, nuint*, int> _filterImages;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint, uint, byte*, nuint, nuint*, int> _packTemplate;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, int> _commitAll;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, nuint, RyuTemplateSegment*, nuint, byte*, nuint, nuint> _packSegments;
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -72,6 +80,7 @@ namespace Ryujinx.Graphics.Vulkan
                     _filterImages = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint*, NativeDescriptorImageInfo*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_filter_redundant_images");
                     _packTemplate = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, uint, uint, byte*, nuint, nuint*, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_pack_template_slice");
                     _commitAll = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, uint, int>)GetExportPtr(handle, "ryu_vulkan_descriptors_commit_all");
+                    _packSegments = (delegate* unmanaged[Cdecl, SuppressGCTransition]<byte*, nuint, nuint, RyuTemplateSegment*, nuint, byte*, nuint, nuint>)GetExportPtr(handle, "ryu_vk_desc_pack_segments");
 
                     if (_version != null)
                     {
@@ -88,7 +97,8 @@ namespace Ryujinx.Graphics.Vulkan
                         && _filterImages != null
                         && _packTemplate != null
                         && _commitAll != null
-                        && version >= 0x00010000;
+                        && _packSegments != null
+                        && version >= 0x00010001;
                 }
             }
             catch (Exception e)
@@ -172,6 +182,32 @@ namespace Ryujinx.Graphics.Vulkan
             if (state != IntPtr.Zero && IsAvailable)
             {
                 _commitAll(state, setType);
+            }
+        }
+
+        public static bool TryPackSegments<T>(ReadOnlySpan<T> source, ReadOnlySpan<RyuTemplateSegment> segments, Span<byte> destination, out int bytesWritten) where T : unmanaged
+        {
+            bytesWritten = 0;
+            if (!IsAvailable || source.IsEmpty || segments.IsEmpty || destination.IsEmpty)
+            {
+                return false;
+            }
+
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            fixed (T* pSrc = source)
+            fixed (RyuTemplateSegment* pSeg = segments)
+            fixed (byte* pDst = destination)
+            {
+                nuint written = _packSegments(
+                    (byte*)pSrc,
+                    (nuint)source.Length,
+                    (nuint)sizeof(T),
+                    pSeg,
+                    (nuint)segments.Length,
+                    pDst,
+                    (nuint)destination.Length);
+                bytesWritten = (int)written;
+                return written > 0;
             }
         }
     }

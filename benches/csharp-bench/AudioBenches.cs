@@ -1,9 +1,13 @@
+using Ryujinx.Audio.Common;
 using Ryujinx.Audio.Renderer.Common;
 using Ryujinx.Audio.Renderer.Dsp;
 using Ryujinx.Audio.Renderer.Dsp.Command;
 using Ryujinx.Audio.Renderer.Dsp.State;
 using Ryujinx.Audio.Renderer.Parameter;
+using Ryujinx.Audio.Renderer.Server.MemoryPool;
+using Ryujinx.Audio.Renderer.Server.Voice;
 using Ryujinx.Common;
+using Ryujinx.Memory;
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -175,6 +179,99 @@ namespace RyurustBench
             var (_, rsClrNs) = BenchRunner.Measure(() => clearCmd.Process(ctxRs), 20000);
             double sp2 = csClrNs / Math.Max(1.0, rsClrNs);
             results.Add(new("ryu-audio-dsp", "ClearBuffers 16x240", true, "exact", csClrNs, rsClrNs, sp2, sp2 > 1.05 ? "keep" : "disable"));
+
+            // Realistic 28-command per-frame DSP batch (Clear -> Biquad -> Aliased BiquadFilterAndMix -> MixRampGrouped -> Mix -> VolumeRamp -> Copy)
+            const int bSamples = 240;
+            const int bBufs = 24;
+            float[] seedAudio = MakeAudioFloats(bBufs * bSamples, 99);
+            float[] bBackCs = (float[])seedAudio.Clone();
+            float[] bBackRs = (float[])seedAudio.Clone();
+
+            var bParam = default(BiquadFilterParameter2);
+            bParam.Enable = true;
+            bParam.Numerator[0] = 0.25f; bParam.Numerator[1] = 0.5f; bParam.Numerator[2] = 0.25f;
+            bParam.Denominator[0] = 0.1f; bParam.Denominator[1] = -0.05f;
+
+            var stBqCs = new BiquadFilterState[] { new() { State0 = 0.1f, State1 = -0.2f } };
+            var stBqRs = (BiquadFilterState[])stBqCs.Clone();
+            var stAmCs = new BiquadFilterState[] { new(), new(), new(), new() };
+            var stAmRs = (BiquadFilterState[])stAmCs.Clone();
+            var vStCs = new VoiceState[] { new(), new() };
+            var vStRs = new VoiceState[] { new(), new() };
+
+            float[] v0Arr = [0.25f, 0.5f, 0.0f, 0.75f];
+            float[] v1Arr = [0.6f, 0.3f, 0.0f, 0.2f];
+
+            void PopulateDspCommands(CommandList cl, BiquadFilterState[] bqSt, BiquadFilterState[] amSt, VoiceState[] vSt)
+            {
+                cl.Commands.Clear();
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._copyMixBufferCommandPool.Allocate().Initialize(0, 1, 0));
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._volumeCommandPool.Allocate().Initialize(0.8f, 1, 1));
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._volumeRampCommandPool.Allocate().Initialize(0.3f, 0.9f, 2, 2));
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._biquadFilterCommandPool.Allocate().Initialize(0, ref bParam, bqSt.AsMemory(0, 1), 1, 3, needInitialization: false, 3));
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._biquadFilterAndMixCommandPool.Allocate().Initialize(0.2f, 0.7f, 3, 4, 0, vSt.AsMemory(0, 1), ref bParam, amSt.AsMemory(0, 1), amSt.AsMemory(1, 1), needInitialization: false, hasVolumeRamp: true, isFirstMixBuffer: true, 4));
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._biquadFilterAndMixCommandPool.Allocate().Initialize(0.4f, 0.8f, 3, 5, 1, vSt.AsMemory(0, 1), ref bParam, amSt.AsMemory(0, 1), amSt.AsMemory(1, 1), needInitialization: false, hasVolumeRamp: false, isFirstMixBuffer: false, 5));
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._mixCommandPool.Allocate().Initialize(3, 6, 6, 0.5f));
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._mixRampCommandPool.Allocate().Initialize(0.1f, 0.9f, 4, 7, 2, vSt.AsMemory(0, 1), 7));
+                cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._mixRampGroupedCommandPool.Allocate().Initialize(4, 5, 8, v0Arr, v1Arr, vSt.AsMemory(1, 1), 8));
+                for (int extra = 0; extra < 8; extra++)
+                {
+                    cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._mixCommandPool.Allocate().Initialize((uint)(6 + (extra & 1)), (uint)(12 + extra), 10 + extra, 0.35f + extra * 0.02f));
+                }
+            }
+
+            using var bClCs = new CommandList(null, new Memory<float>(bBackCs), bSamples, 48000, bBufs, 0);
+            using var bClRs = new CommandList(null, new Memory<float>(bBackRs), bSamples, 48000, bBufs, 0);
+
+            PopulateDspCommands(bClCs, stBqCs, stAmCs, vStCs);
+            PopulateDspCommands(bClRs, stBqRs, stAmRs, vStRs);
+            RyurustRuntime.BypassNative = true;
+            bClCs.Process(null);
+            RyurustRuntime.BypassNative = false;
+            bClRs.Process(null);
+
+            bool batchParity = FloatsClose(bBackCs, bBackRs, 1e-4f) &&
+                               FloatsClose(vStCs[0].LastSamples.AsSpan()[..4], vStRs[0].LastSamples.AsSpan()[..4], 1e-4f) &&
+                               FloatsClose(vStCs[1].LastSamples.AsSpan()[..4], vStRs[1].LastSamples.AsSpan()[..4], 1e-4f) &&
+                               MathF.Abs(stAmCs[0].State0 - stAmRs[0].State0) < 1e-4f &&
+                               MathF.Abs(stAmCs[1].State0 - stAmRs[1].State0) < 1e-4f;
+
+            // Warm Tiered-PGO JIT on two shared delegates before counterbalanced ABBA so C#1/C#2 do not span Tier-0 -> Tier-1 recompilation.
+            Action csBatchAct = () =>
+            {
+                seedAudio.AsSpan().CopyTo(bBackCs);
+                PopulateDspCommands(bClCs, stBqCs, stAmCs, vStCs);
+                bClCs.Process(null);
+            };
+            Action rsBatchAct = () =>
+            {
+                seedAudio.AsSpan().CopyTo(bBackRs);
+                PopulateDspCommands(bClRs, stBqRs, stAmRs, vStRs);
+                bClRs.Process(null);
+            };
+
+            RyurustRuntime.BypassNative = true;
+            BenchRunner.Measure(csBatchAct, 500, trials: 3, warmupTrials: 1);
+            RyurustRuntime.BypassNative = false;
+            BenchRunner.Measure(rsBatchAct, 500, trials: 3, warmupTrials: 1);
+            System.Threading.Thread.Sleep(80);
+            RyurustRuntime.BypassNative = true;
+            BenchRunner.Measure(csBatchAct, 500, trials: 2, warmupTrials: 1);
+            RyurustRuntime.BypassNative = false;
+            BenchRunner.Measure(rsBatchAct, 500, trials: 2, warmupTrials: 1);
+
+            RyurustRuntime.BypassNative = true;
+            var (_, dCs1) = BenchRunner.Measure(csBatchAct, 1000);
+            RyurustRuntime.BypassNative = false;
+            var (_, dRs1) = BenchRunner.Measure(rsBatchAct, 1000);
+            var (_, dRs2) = BenchRunner.Measure(rsBatchAct, 1000);
+            RyurustRuntime.BypassNative = true;
+            var (_, dCs2) = BenchRunner.Measure(csBatchAct, 1000);
+            RyurustRuntime.BypassNative = false;
+            double dCsMed = 0.5 * (dCs1 + dCs2);
+            double dRsMed = 0.5 * (dRs1 + dRs2);
+            double dSp = dCsMed / Math.Max(1.0, dRsMed);
+            results.Add(new("ryu-audio-dsp", "CommandListBatch 17-cmd", batchParity, $"C#=[{dCs1:F0},{dCs2:F0}] Rs=[{dRs1:F0},{dRs2:F0}]", dCsMed, dRsMed, dSp, batchParity && dSp > 1.05 ? "keep" : "disable"));
         }
 
         public static void RunAudioFx(List<BenchCaseResult> results)
@@ -255,6 +352,107 @@ namespace RyurustBench
             var (_, adRsNs) = BenchRunner.Measure(() => { var l = default(AdpcmLoopContext); AdpcmHelper.Decode(adOutRs, adpcm, 0, 14 * 12, 0, 14 * 12, coeffs, ref l); }, 10000);
             double sp2 = adCsNs / Math.Max(1.0, adRsNs);
             results.Add(new("ryu-audio-resampler", "ADPCM Decode 168 samples", adParity, adParity ? "exact" : "mismatch", adCsNs, adRsNs, sp2, sp2 > 1.05 ? "keep" : "disable"));
+
+            // 8-channel ADPCM Voice batch end-to-end through CommandList.Process
+            const int vSamples = 240;
+            const int vChans = 8;
+            using var vBlock = new MemoryBlock(65536);
+            var vMem = new AddressSpaceManager(vBlock, 1UL << 36);
+            vMem.Map(0x1000_0000UL, 0, 65536, MemoryMapFlags.None);
+            byte[] largeAdpcm = new byte[8 * 256];
+            for (int i = 0; i < largeAdpcm.Length; i++) largeAdpcm[i] = (byte)(0x17 + ((i * 29) & 0x3F));
+            vMem.Write(0x1000_0000UL, largeAdpcm);
+            vMem.Write(0x1000_2000UL, MemoryMarshal.AsBytes(coeffs.AsSpan()));
+
+            VoiceInfo vInfo = default;
+            vInfo.SampleFormat = SampleFormat.Adpcm;
+            vInfo.SampleRate = 48000;
+            vInfo.ChannelsCount = 1;
+            vInfo.Pitch = 1.0f;
+            vInfo.SrcQuality = SampleRateConversionQuality.Default;
+            vInfo.WaveBuffers[0] = new Ryujinx.Audio.Renderer.Server.Voice.WaveBuffer
+            {
+                BufferAddressInfo = new AddressInfo { Size = (ulong)largeAdpcm.Length, ForceMappedDspAddress = 0x1000_0000UL },
+                StartSampleOffset = 7,
+                EndSampleOffset = 14 * 200,
+                ShouldLoop = false,
+            };
+            vInfo.DataSourceStateAddressInfo = new AddressInfo { Size = 32, ForceMappedDspAddress = 0x1000_2000UL };
+
+            VoiceState[] vsCs = new VoiceState[vChans];
+            VoiceState[] vsRs = new VoiceState[vChans];
+            for (int c = 0; c < vChans; c++)
+            {
+                vsCs[c].IsWaveBufferValid[0] = true;
+                vsCs[c].Offset = 13 + c * 5;
+                vsCs[c].Fraction = 0.0f;
+                vsRs[c] = vsCs[c];
+            }
+
+            float[] vMixCs = new float[vChans * vSamples];
+            float[] vMixRs = new float[vChans * vSamples];
+            using var vClCs = new CommandList(vMem, new Memory<float>(vMixCs), vSamples, 48000, vChans, 0);
+            using var vClRs = new CommandList(vMem, new Memory<float>(vMixRs), vSamples, 48000, vChans, 0);
+
+            void PopulateVoices(CommandList cl, VoiceState[] states)
+            {
+                cl.Commands.Clear();
+                for (int c = 0; c < vChans; c++)
+                {
+                    cl.AddCommand(Ryujinx.Audio.Renderer.Server.CommandBuffer._dataSourceVersion2CommandPool.Allocate().Initialize(ref vInfo, states.AsMemory(c, 1), (ushort)c, 0, c));
+                }
+            }
+
+            PopulateVoices(vClCs, vsCs);
+            PopulateVoices(vClRs, vsRs);
+            RyurustRuntime.BypassNative = true;
+            vClCs.Process(null);
+            RyurustRuntime.BypassNative = false;
+            vClRs.Process(null);
+
+            bool voiceBatchParity = FloatsClose(vMixCs, vMixRs, 0.0f);
+            for (int c = 0; c < vChans && voiceBatchParity; c++)
+            {
+                voiceBatchParity &=
+                    vsCs[c].Offset == vsRs[c].Offset &&
+                    vsCs[c].PlayedSampleCount == vsRs[c].PlayedSampleCount &&
+                    MathF.Abs(vsCs[c].Fraction - vsRs[c].Fraction) < 1e-6f &&
+                    vsCs[c].LoopContext.PredScale == vsRs[c].LoopContext.PredScale &&
+                    vsCs[c].LoopContext.History0 == vsRs[c].LoopContext.History0 &&
+                    vsCs[c].LoopContext.History1 == vsRs[c].LoopContext.History1 &&
+                    vsCs[c].Pitch.AsSpan()[..4].SequenceEqual(vsRs[c].Pitch.AsSpan()[..4]);
+            }
+
+            void ResetStates(VoiceState[] states)
+            {
+                for (int c = 0; c < vChans; c++)
+                {
+                    states[c].Offset = 13 + c * 5;
+                    states[c].Fraction = 0.0f;
+                    states[c].LoopContext = default;
+                }
+            }
+
+            for (int w = 0; w < 100; w++)
+            {
+                ResetStates(vsCs); PopulateVoices(vClCs, vsCs);
+                RyurustRuntime.BypassNative = true; vClCs.Process(null);
+                ResetStates(vsRs); PopulateVoices(vClRs, vsRs);
+                RyurustRuntime.BypassNative = false; vClRs.Process(null);
+            }
+
+            RyurustRuntime.BypassNative = true;
+            var (_, vCs1) = BenchRunner.Measure(() => { ResetStates(vsCs); PopulateVoices(vClCs, vsCs); vClCs.Process(null); }, 1000);
+            RyurustRuntime.BypassNative = false;
+            var (_, vRs1) = BenchRunner.Measure(() => { ResetStates(vsRs); PopulateVoices(vClRs, vsRs); vClRs.Process(null); }, 1000);
+            var (_, vRs2) = BenchRunner.Measure(() => { ResetStates(vsRs); PopulateVoices(vClRs, vsRs); vClRs.Process(null); }, 1000);
+            RyurustRuntime.BypassNative = true;
+            var (_, vCs2) = BenchRunner.Measure(() => { ResetStates(vsCs); PopulateVoices(vClCs, vsCs); vClCs.Process(null); }, 1000);
+            RyurustRuntime.BypassNative = false;
+            double vCsMed = 0.5 * (vCs1 + vCs2);
+            double vRsMed = 0.5 * (vRs1 + vRs2);
+            double vSp = vCsMed / Math.Max(1.0, vRsMed);
+            results.Add(new("ryu-audio-resampler", "ADPCM VoiceBatch 8ch x 240", voiceBatchParity, $"C#=[{vCs1:F0},{vCs2:F0}] Rs=[{vRs1:F0},{vRs2:F0}]", vCsMed, vRsMed, vSp, voiceBatchParity && vSp > 1.05 ? "keep" : "disable"));
         }
     }
 }

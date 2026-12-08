@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Ryujinx.Common.Collections
 {
@@ -8,6 +10,21 @@ namespace Ryujinx.Common.Collections
     {
         private const string LibraryName = "ryu_interval_tree";
         internal const bool DefaultOptimal = true;
+        private const uint NilIndex = uint.MaxValue;
+        private const int MaxAvlHeight = 48;
+
+        [StructLayout(LayoutKind.Sequential, Size = 48)]
+        private struct RyuIntervalNode
+        {
+            public ulong Start;
+            public ulong End;
+            public ulong Value;
+            public ulong MaxEnd;
+            public uint Left;
+            public uint Right;
+            public byte Height;
+            private fixed byte _pad[7];
+        }
 
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr> _create;
@@ -18,8 +35,10 @@ namespace Ryujinx.Common.Collections
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, ulong*, nuint, nuint> _findOverlaps;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong*, nuint, nuint> _findByStart;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, nuint> _len;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, nuint*, uint*, RyuIntervalNode*> _arenaView;
 
         private static readonly bool _loaded;
+        private static readonly bool _supportsArenaView;
         private static readonly bool _isAvailable;
         private static readonly int _runtimeId;
         private static string _loadedFrom;
@@ -30,6 +49,9 @@ namespace Ryujinx.Common.Collections
         public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         private IntPtr _handle;
+        private RyuIntervalNode* _arenaPtr;
+        private uint _arenaLen;
+        private uint _root = NilIndex;
 
         public int Count
         {
@@ -68,6 +90,11 @@ namespace Ryujinx.Common.Collections
                         version = _version();
                     }
 
+                    if (version >= 0x00010001 && NativeLibrary.TryGetExport(handle, "ryu_interval_tree_arena_view", out IntPtr arenaPtr))
+                    {
+                        _arenaView = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, nuint*, uint*, RyuIntervalNode*>)arenaPtr;
+                    }
+
                     _loaded = _version != null
                         && _create != null
                         && _destroy != null
@@ -78,6 +105,7 @@ namespace Ryujinx.Common.Collections
                         && _findByStart != null
                         && _len != null
                         && version >= 0x00010000;
+                    _supportsArenaView = _loaded && _arenaView != null && version >= 0x00010001;
                 }
             }
             catch (Exception e)
@@ -98,11 +126,29 @@ namespace Ryujinx.Common.Collections
             if (IsAvailable)
             {
                 _handle = _create();
+                if (_handle != IntPtr.Zero)
+                {
+                    RefreshArenaView();
+                }
             }
 
             if (_handle == IntPtr.Zero)
             {
                 GC.SuppressFinalize(this);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void RefreshArenaView()
+        {
+            if (_supportsArenaView && _handle != IntPtr.Zero)
+            {
+                nuint len = 0;
+                uint root = NilIndex;
+                RyuIntervalNode* ptr = _arenaView(_handle, &len, &root);
+                _arenaLen = (uint)Math.Min(len, uint.MaxValue - 1);
+                _root = root;
+                _arenaPtr = _arenaLen == 0 ? null : ptr;
             }
         }
 
@@ -116,6 +162,7 @@ namespace Ryujinx.Common.Collections
                 }
 
                 _insert(_handle, start, end, value);
+                RefreshArenaView();
                 GC.KeepAlive(this);
             }
         }
@@ -130,6 +177,11 @@ namespace Ryujinx.Common.Collections
                 }
 
                 bool removed = _remove(_handle, start, end, value) == 1;
+                if (removed)
+                {
+                    RefreshArenaView();
+                }
+
                 GC.KeepAlive(this);
                 return removed;
             }
@@ -141,68 +193,212 @@ namespace Ryujinx.Common.Collections
             if (_handle != IntPtr.Zero && IsAvailable)
             {
                 _clear(_handle);
+                _arenaPtr = null;
+                _arenaLen = 0;
+                _root = NilIndex;
                 GC.KeepAlive(this);
             }
         }
 
+        [SkipLocalsInit]
         public int FindOverlaps(ulong start, ulong end, Span<ulong> destination)
         {
-            if (_handle != IntPtr.Zero && IsAvailable)
+            if (_handle == IntPtr.Zero || !IsAvailable)
             {
-                if (RyurustRuntime.StatsEnabled)
+                return 0;
+            }
+
+            if (_supportsArenaView)
+            {
+                uint root = _root;
+                uint arenaLen = _arenaLen;
+                RyuIntervalNode* nodes = _arenaPtr;
+
+                if (start >= end || root >= arenaLen || nodes == null || nodes[root].MaxEnd <= start)
                 {
-                    RyurustRuntime.RecordCall(_runtimeId);
+                    GC.KeepAlive(this);
+                    return 0;
                 }
 
-                int found;
-                if (destination.IsEmpty)
+                int count = 0;
+                uint* stack = stackalloc uint[MaxAvlHeight];
+                int sp = 0;
+                uint cur = root;
+                int dstLen = destination.Length;
+
+                while (true)
                 {
-                    found = (int)_findOverlaps(_handle, start, end, null, 0);
-                }
-                else
-                {
-                    fixed (ulong* pDst = destination)
+                    while (cur < arenaLen)
                     {
-                        found = (int)_findOverlaps(_handle, start, end, pDst, (nuint)destination.Length);
+                        RyuIntervalNode* node = nodes + cur;
+                        if (node->MaxEnd <= start)
+                        {
+                            break;
+                        }
+
+                        if (node->Start < end)
+                        {
+                            if (sp >= MaxAvlHeight)
+                            {
+                                return FindOverlapsNative(start, end, destination);
+                            }
+
+                            stack[sp++] = cur;
+                        }
+
+                        cur = node->Left;
                     }
+
+                    if (sp == 0)
+                    {
+                        break;
+                    }
+
+                    RyuIntervalNode* popped = nodes + stack[--sp];
+                    if (popped->End > start)
+                    {
+                        if (count < dstLen)
+                        {
+                            destination[count] = popped->Value;
+                        }
+                        count++;
+                    }
+
+                    cur = popped->Right;
                 }
 
                 GC.KeepAlive(this);
-                return found;
+                return count;
             }
-            return 0;
+
+            return FindOverlapsNative(start, end, destination);
         }
 
+        private int FindOverlapsNative(ulong start, ulong end, Span<ulong> destination)
+        {
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
+            }
+
+            int found;
+            if (destination.IsEmpty)
+            {
+                found = (int)_findOverlaps(_handle, start, end, null, 0);
+            }
+            else
+            {
+                fixed (ulong* pDst = destination)
+                {
+                    found = (int)_findOverlaps(_handle, start, end, pDst, (nuint)destination.Length);
+                }
+            }
+
+            GC.KeepAlive(this);
+            return found;
+        }
+
+        [SkipLocalsInit]
         public int FindByStart(ulong start, Span<ulong> destination)
         {
-            if (_handle != IntPtr.Zero && IsAvailable)
+            if (_handle == IntPtr.Zero || !IsAvailable)
             {
-                if (RyurustRuntime.StatsEnabled)
+                return 0;
+            }
+
+            if (_supportsArenaView)
+            {
+                uint root = _root;
+                uint arenaLen = _arenaLen;
+                RyuIntervalNode* nodes = _arenaPtr;
+
+                if (root >= arenaLen || nodes == null)
                 {
-                    RyurustRuntime.RecordCall(_runtimeId);
+                    GC.KeepAlive(this);
+                    return 0;
                 }
 
-                int found;
-                if (destination.IsEmpty)
+                int count = 0;
+                uint* stack = stackalloc uint[MaxAvlHeight];
+                int sp = 0;
+                uint cur = root;
+                int dstLen = destination.Length;
+
+                while (cur < arenaLen || sp > 0)
                 {
-                    found = (int)_findByStart(_handle, start, null, 0);
-                }
-                else
-                {
-                    fixed (ulong* pDst = destination)
+                    while (cur < arenaLen)
                     {
-                        found = (int)_findByStart(_handle, start, pDst, (nuint)destination.Length);
+                        RyuIntervalNode* node = nodes + cur;
+                        if (node->Start < start)
+                        {
+                            cur = node->Right;
+                        }
+                        else if (node->Start > start)
+                        {
+                            cur = node->Left;
+                        }
+                        else
+                        {
+                            if (sp >= MaxAvlHeight)
+                            {
+                                return FindByStartNative(start, destination);
+                            }
+
+                            stack[sp++] = cur;
+                            cur = node->Left;
+                        }
                     }
+
+                    if (sp == 0)
+                    {
+                        break;
+                    }
+
+                    RyuIntervalNode* matchNode = nodes + stack[--sp];
+                    if (count < dstLen)
+                    {
+                        destination[count] = matchNode->Value;
+                    }
+                    count++;
+                    cur = matchNode->Right;
                 }
 
                 GC.KeepAlive(this);
-                return found;
+                return count;
             }
-            return 0;
+
+            return FindByStartNative(start, destination);
+        }
+
+        private int FindByStartNative(ulong start, Span<ulong> destination)
+        {
+            if (RyurustRuntime.StatsEnabled)
+            {
+                RyurustRuntime.RecordCall(_runtimeId);
+            }
+
+            int found;
+            if (destination.IsEmpty)
+            {
+                found = (int)_findByStart(_handle, start, null, 0);
+            }
+            else
+            {
+                fixed (ulong* pDst = destination)
+                {
+                    found = (int)_findByStart(_handle, start, pDst, (nuint)destination.Length);
+                }
+            }
+
+            GC.KeepAlive(this);
+            return found;
         }
 
         public void Dispose()
         {
+            _arenaPtr = null;
+            _arenaLen = 0;
+            _root = NilIndex;
             if (_handle != IntPtr.Zero)
             {
                 _destroy(_handle);
@@ -213,6 +409,9 @@ namespace Ryujinx.Common.Collections
 
         ~NativeIntervalTree()
         {
+            _arenaPtr = null;
+            _arenaLen = 0;
+            _root = NilIndex;
             if (_handle != IntPtr.Zero && _destroy != null)
             {
                 _destroy(_handle);

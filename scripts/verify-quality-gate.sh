@@ -42,6 +42,7 @@ source "$INTEGRATION/BASE"
 
 TMP_WT=""
 TMP_JSON="$(mktemp "${TMPDIR:-/tmp}/ryurust-bench.XXXXXX")"
+TMP_OPT_JSON="$(mktemp "${TMPDIR:-/tmp}/ryurust-bench-opt.XXXXXX")"
 
 cleanup() {
     if [ -n "$TMP_WT" ] && [ -d "$SRC/.git" ]; then
@@ -51,7 +52,7 @@ cleanup() {
     if [ -n "$TMP_WT" ]; then
         python3 -c 'import shutil, sys; [shutil.rmtree(p, ignore_errors=True) for p in sys.argv[1:]]' "$TMP_WT"
     fi
-    rm -f "$TMP_JSON"
+    rm -f "$TMP_JSON" "$TMP_OPT_JSON"
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
@@ -161,7 +162,58 @@ python3 "$ROOT/scripts/check-exports.py" \
 
 echo "==> [Gate 5/5] .NET 10 RyurustBench parity and regression suite"
 dotnet restore "$ROOT/benches/csharp-bench/RyurustBench.csproj" --configfile "$ROOT/benches/csharp-bench/nuget.config"
-dotnet run --no-restore --project "$ROOT/benches/csharp-bench/RyurustBench.csproj" -c Release -- --json "$TMP_JSON"
+dotnet run --no-restore --project "$ROOT/benches/csharp-bench/RyurustBench.csproj" -c Release -- --mode all --json "$TMP_JSON"
+
+if [ "$CI_MODE" -eq 0 ]; then
+    echo "==> [Gate 5b/5] Verifying RYURUST_MODE=optimal across all active crates & guards (no < 0.90x false positives)"
+    OPT_CRATES="$(awk -F'#' '{gsub(/[[:space:]]/, "", $1); if ($1 != "") {gsub(/_/, "-", $1); printf "%s,", $1}}' "$INTEGRATION/ACTIVE_LIBS")ryu-gameplay-fixes"
+    dotnet run --no-restore --project "$ROOT/benches/csharp-bench/RyurustBench.csproj" -c Release -- \
+        --mode optimal \
+        --crate "$OPT_CRATES" \
+        --json "$TMP_OPT_JSON"
+
+    python3 - "$TMP_OPT_JSON" "$INTEGRATION/ACTIVE_LIBS" <<'PY'
+import json, sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    rows = json.load(f)
+
+active_crates = []
+with open(sys.argv[2], "r", encoding="utf-8") as f:
+    for line in f:
+        line = line.split("#", 1)[0].strip()
+        if line:
+            active_crates.append(line.replace("_", "-"))
+
+by_crate = {}
+failures = []
+for r in rows:
+    by_crate.setdefault(r["crate"], []).append(r)
+    if not r["parity"]:
+        failures.append(f"[optimal] {r['crate']} :: {r['case']} failed parity ({r['note']})")
+    sp = r["speedup"]
+    # Thresholded paths that fall back cleanly in Optimal mode must not regress below 0.90x;
+    # every active crate must also keep at least one case with > 1.05x speedup in Optimal mode.
+    if r["crate"] != "ryu-gameplay-fixes" and r["csharpNs"] > 0 and r["rustNs"] > 0 and sp < 0.90:
+        failures.append(f"[optimal] {r['crate']} :: {r['case']} regressed to {sp:.2f}x (< 0.90x)")
+
+for crate in active_crates:
+    cases = by_crate.get(crate, [])
+    if not cases:
+        failures.append(f"[optimal] active crate {crate} missing from Optimal run")
+        continue
+    best = max(c["speedup"] for c in cases)
+    if best <= 1.05:
+        failures.append(f"[optimal] active crate {crate} best speedup {best:.2f}x <= 1.05x")
+
+if failures:
+    for msg in failures:
+        print(f"GATE FAILURE: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+print(f"Verified RYURUST_MODE=optimal across {len(active_crates)} active crates + gameplay guards with zero regressions (< 0.90x)")
+PY
+fi
 
 python3 - "$TMP_JSON" "$INTEGRATION/ACTIVE_LIBS" "$CI_MODE" <<'PY'
 import json, sys

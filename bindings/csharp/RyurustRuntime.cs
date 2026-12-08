@@ -122,6 +122,7 @@ namespace Ryujinx.Common
             "ryu_romfs_indexer",
             "ryu_shader_cache",
             "ryu_storage_fs",
+            "ryu_tegra_mme",
             "ryu_tegra_swizzle",
             "ryu_texture_astc",
             "ryu_texture_bcn",
