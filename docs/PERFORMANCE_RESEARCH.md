@@ -461,6 +461,26 @@ Cumulative counterbalanced ABBA (`Wave 1` baseline -> `v0.2.0-rc.3`, Vulkan + `g
 | **15 s Switch** | **SMP** | `59.77 FPS` \| `1% 38.91` \| `ttff 7,864.86 ms` \| `5,580,938 KB` \| `15.06u+3.48s` | **`59.83 FPS` \| `1% 41.44` \| `ttff 7,750.60 ms` \| `5,484,954 KB` \| `14.80u+3.30s`** | **`+0.09% FPS` \| `+6.52% 1%` \| `-1.45% ttff` \| `-1.72% RSS` \| `-1.76%u/-5.17%s`** | **PASS (all non-overlap, `fb=0`)** |
 | **15 s Unbounded** | **SMBJ** | `212.44 FPS` \| `ttff 7,438.29 ms` \| `3,761,610 KB` | **`219.64 FPS` \| `ttff 7,293.56 ms` \| `3,631,420 KB`** | **`+3.39% FPS` \| `-1.95% ttff` \| `-3.46% RSS`** | **PASS (`FPS`/`ttff` non-overlap, `fb=0`)** |
 
-## 10. Next steps (future work)
+## 10. Post-v0.2.0 9-Game Real-Gameplay Audit & v0.3.0 Optimizations (2026-12-08)
+
+All nine benchmarked titles were tested for 30 s of live scripted gameplay after boot under headless Vulkan (`gamemoderun` enabled, Intel Core Ultra 7 256V / Intel Graphics LNL, Mesa 26.2.7, Vulkan 1.4.354, Firmware 22.5.0) with warmed shader caches (`CodeGenVersion = 7361`, `shared.toc == vulkan_intel.toc`, zero `MissingTextureDescriptor`, zero `ClearSharedCache`, zero Vulkan OOMs, and zero native fallbacks):
+
+- **90.23% FFI Call Reduction (`91,871,454 -> 8,976,667` calls, `0` fallbacks)**: Disabling 5 high-frequency per-call FFI-bound wrappers (`ryu_gpu_gpfifo`, `ryu_maxwell_state`, `ryu_video_vic`, `ryu_kernel_scheduler`, `ryu_surfaceflinger_queue`) in `ACTIVE_LIBS` (`23 -> 18` crates), introducing lock-free inline `NativeMemoryPageTable.ReadInline` (`ryu_pagetable_l0_ptr`), adding `IntervalTree` lazy-init/bounds/single-entry fast paths, keeping low-EOB `Idct` blocks in C#, and raising `ryu-tegra-swizzle` Rayon thresholds to `2 MiB` cut total 9-game FFI transitions by **90.23%** while eliminating cross-boundary overhead.
+- **Pre-release ABBA Gate (`compare-against-stable.sh` vs `0.2.0`, 120-frame *Super Mario Odyssey*)**: `ABBA VERDICT: PASS` (`A1 51.68 / B1 51.31 / B2 59.83 / A2 60.13`, mean `avgFps` `55.91` vs `55.57`, `-0.60%`; mean `1% Low` `17.18` vs `17.27`, `+0.49%`; `0` timeouts, `0` fallbacks).
+- **Real-gameplay comparison (Upstream `1.3.352` vs Ryurust `v0.2.0` vs Ryurust `v0.3.0`, VSync ON 30 s)**:
+
+| Game (Target FPS) | Upstream `1.3.352` (`Avg / 1% Low / Max ms`) | `v0.2.0` (`Avg / 1% Low / Max ms`) | **`v0.3.0` (`Avg / 1% Low / Max ms`)** | Key `v0.3.0` Outcome |
+| :--- | :---: | :---: | :---: | :--- |
+| **Zelda: TOTK (30)** *(same-day)* | `28.74 / 8.33 / 580.1` | `24.89 / 17.82 / 59.0` | **`29.42 / 19.54 / 54.0`** | Beats Upstream FPS & `1% Low`; `RssAnon` `2,664.4` vs `2,732.4 MB` (**`-68.0 MB`**) |
+| **Super Mario Odyssey (60)** | `58.63 / 17.37 / 392.3` | `58.15 / 12.84 / 433.5` | **`59.35 / 27.82 / 219.4`** | TTFF `13,097` vs `14,312 ms`; unbounded 3D (`4.5–33.4 ms`) **`7.981 ms` (`125.29 FPS`) vs `8.758 ms` (`114.18 FPS`) (`+9.7%`)** |
+| **Pikmin 4 (30)** | `26.01 / 2.12 / 1,002.1` | `28.94 / 6.26 / 470.7` | **`29.00 / 6.52 / 513.2`** | `p99` `44.00 ms` vs `230.99 ms` Upstream; stutters >50ms `5` vs `29` |
+| **Super Smash Bros. Ultimate (60)** | `58.01 / 15.79 / 117.9` | `56.66 / 11.91 / 223.0` | **`58.97 / 19.10 / 95.8`** | Beats Upstream & `v0.2.0` across Avg, `1% Low`, `p99` (`35.59 ms`), and `max` |
+| **NARUTO STORM CONNECTIONS (30)** *(same-day)* | `29.73 / 12.58 / 332.0` | `30.00 / 21.63 / 78.1` | **`30.00 / 26.44 / 45.8`** | **`0`** stutters >50ms vs `4` Upstream; `mem_reclaimed` `4,336.8` vs `4,794.5 MB` |
+| **Super Mario Party Jamboree (60)** | `59.38 / 32.94 / 85.2` | `49.83 / 39.10 / 29.2` | **`59.52 / 44.48 / 24.9`** | Beats Upstream & recovers `-9.7 FPS` `v0.2.0` deficit; **`0`** stutters >50ms |
+| **Mario Party Superstars (60)** | `59.90 / 43.54 / 85.7` | `58.25 / 11.31 / 384.1` | **`59.31 / 25.15 / 340.7`** | Median `p99` **`17.25 ms`** vs `18.20 ms` Upstream; 2 RNG minigame compiles (`132.58 ms`) |
+| **Super Mario Party (60)** | CRASH (`oom=1`) | CRASH (`oom=1`) | **`59.93 / 49.58 / 32.8`** | **`5/5 (100%)`** consecutive passes (`59.93–60.00 FPS`, `1% Low 49.58–53.96`, `0` OOM) |
+| **Another Eden Begins (30)** | **`30.00` / `27.32` / `46.7`** | `30.00 / 28.80 / 36.9` | `29.97 / 25.88 / 66.8` | `p99` `34.12 ms` vs `34.65 ms` Upstream; `VmRSS` `3,743.2` vs `3,942.0 MB` |
+
+## 11. Next steps (future work)
 
 - Complete SPIR-V emission in `ryu-shader-transpiler` before wiring it into `Ryujinx.Graphics.Shader`.

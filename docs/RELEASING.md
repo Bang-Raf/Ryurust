@@ -22,7 +22,7 @@ Ryurust doesn't fork the whole Ryubing repository. Instead:
   guarded by `IsAvailable` with the original C# code as fallback
   (`ryu-shader-transpiler` remains un-wired).
 - [`integration/ryubing/ACTIVE_LIBS`](../integration/ryubing/ACTIVE_LIBS)
-  lists the 23 verified optimal libraries built and shipped in `lib/` by
+  lists the 18 verified optimal libraries built and shipped in `lib/` by
   default (while [`integration/ryubing/ALL_LIBS`](../integration/ryubing/ALL_LIBS)
   lists all 31 safe wired libraries for `RYURUST_MODE=all` experimentation;
   regressive/neutral and prototype crates are excluded from release packages).

@@ -1,11 +1,25 @@
 # Known Issues
 
-Last reviewed: 2026-12-05.
+Last reviewed: 2026-12-08.
 
 This page lists what is still wrong or unfinished, followed by the issues
 fixed before the first public release (so reviewers know what changed and
 why). Anything still open is a good first issue; reference the crate name in
 the PR title.
+
+## Fixed in v0.3.0 (since v0.2.0)
+
+- **FFI hot-path overhead reduction & `ACTIVE_LIBS` refinement (`23 -> 18` crates, `-90.23%` FFI calls)**:
+  - Disabled 5 per-call FFI-bound wrappers in `RYURUST_MODE=optimal` (`ryu_gpu_gpfifo`, `ryu_maxwell_state`, `ryu_video_vic`, `ryu_kernel_scheduler`, `ryu_surfaceflinger_queue`), skipped loading/logging disabled libraries at startup in `RyurustRuntime.cs`, gated `BypassNative` to `RyurustBench`, and padded `RyurustRuntime` stat counters to prevent false sharing.
+  - Added lock-free inline `NativeMemoryPageTable.ReadInline` via `ryu_pagetable_l0_ptr` (bumped crate ABI `0x0001_0000 -> 0x0001_0001`) plus `PageTable<T> : IDisposable` native teardown across `MemoryManagerHostMapped`, `NativePageTable`, and `HvMemoryManager`; added lazy init (`_useNative`), `_minStart`/`_maxStart`/`_maxEnd` bounds early exits, and `_singleNativeId` fast paths to `IntervalTree.cs` (plus root/range early exits in `ryu-interval-tree`); kept low-EOB blocks (`eob <= 1/12/38/135`) on C# in `Idct.cs` while skipping zero intermediate columns in `ryu-video-nvdec`; added IPC preflight/`MaybeUninit` hardening in `ryu-ipc-parser`; raised `ryu-tegra-swizzle` Rayon parallelism threshold to `2 MiB`; and added `Hash128.IncrementalXxh3` / `> 240`-byte gating in `NativeCommonHash.cs`.
+- ***Super Mario Party* (`010036b0034e4000`) `VkSampler` OOM & startup thread race (`5/5` consecutive passes)**:
+  - `SamplerHolder.cs` (`VulkanSamplerCache`) now deduplicates normalized keys, maps unconstrained custom border colors to standard `BorderColor` fallbacks, and quantizes LOD/anisotropy on `ErrorOutOfDeviceMemory`/`ErrorTooManyObjects`, while `SamplerPool.cs` (`MaxHardwareSamplerId = 0x8FF`) clamps sampler pool bounds across GPU accessors.
+  - `KThread.cs` applies a TitleId-scoped (`0x010036B0034E4000UL`) 5.0 s one-shot startup delay (`_startupDelayNs` armed inside `CriticalSection`, bounds-checked `AddressSpaceSize` + `try/catch (InvalidMemoryRegionException)` in `HasPendingGuestThreadName("Bezel:ScriptBGGC"u8)`) and `HleProcessDebugger.cs` serializes initialization via `_loadLock`, raising *Super Mario Party* survival to `5/5` (`59.93–60.00 FPS`, `0` OOM, `0` kernel GPF vs `0%` on Upstream `1.3.352` and `v0.2.0`).
+- **Vulkan descriptor, SPIR-V helper-lane & atomic disk shader cache hardening (`CodeGenVersion = 7361`)**:
+  - Guarded fragment helper-lane `OpImageQueryLod` / implicit-LOD sampling (`GenerateLod.cs`), capped fragment `do-while` loops (`MaxFragmentDoWhileIterations = 2048`), preserved null descriptors (`VK_NULL_HANDLE`) when `SupportsNullDescriptors` is enabled (`NeedsFallbackDummyImageView`), clamped attachmentless framebuffer dimensions (`GetNullFramebufferSize`), refined Intel `UpdateAfterBindBit`/`PartiallyBoundBit` array layout flags (`PipelineLayoutFactory.cs`, `VulkanInitialization.cs`, `ResourceArray.cs`), fixed formatted image load fallback ordering (`ShaderProperties.cs`), and added compute-to-renderpass `BarrierBatch` (`ComputeShaderBit` + `_computeWrittenStorages.Clear()`). Bumped `DiskCacheHostStorage.CodeGenVersion` (`7355 -> 7361`).
+  - `DiskCacheHostStorage.cs` and `ParallelDiskCacheLoader.cs` now stage host rebuilds to `*.tmp` via `GetTempOutputStreams` / `CommitTempOutputStreams`, guard `ReadHostCode` against 0-byte `host.toc` EOF loops (`TryRead`), and handle `IOException | UnauthorizedAccessException`.
+- **Memory retention, PTC flush & host launcher defaults**:
+  - Capped `RecyclableMemoryStreamManager` free pools (`16 MiB` small / `32 MiB` large in `MemoryStreamManager.cs`), fixed `ArrayPool` growth loops, made `Ptc.PreSave()` synchronous with `volatile _ptcTranslationsLoaded` (`Translator.cs`), and enabled `gamemoderun` by default (`RYURUST_GAMEMODE=0` opt-out) with scaled `RAYON_NUM_THREADS`.
 
 ## Fixed in v0.2.0 (since v0.2.0-rc.3)
 
@@ -38,10 +52,10 @@ the PR title.
 ### Incomplete & disabled-by-default crates (2026-12-04 audit)
 
 - **`ryu-shader-transpiler` (not live-wired, `DefaultOptimal = false`)**: Output is still an incomplete SPIR-V prototype; it is benchmarked in `RyurustBench` only and never wired into Ryubing's live Vulkan shader pipeline.
-- **8 wired crates disabled in `RYURUST_MODE=optimal` (`DefaultOptimal = false`)**:
-  - Measured slower or parity-neutral in `.NET 10` microbenchmarks (`RyurustBench`): `ryu-texture-matcher` (0.359x), `ryu-audio-mixer` (0.23x on steady-state `.NET 10` Tier-1 JIT for both `MixRamp 240` and `MixRampGrouped 16ch x 240`), `ryu-audio-fx` (1.012x), `ryu-tegra-mme` (0.398x), `ryu-vulkan-descriptors` (0.969x), `ryu-host1x-syncpoint` (0.255x), `ryu-kernel-sync` (0.769x).
-  - Measured regressive in real-game OpenGL ablations: `ryu-gal-queue` (`CircularSpanPool`, 1.085x microbench, improved `avgFps` and `1% Low` across all 3 runs when disabled via `RYURUST_DISABLE=ryu_gal_queue`).
-  - Partial call-site gating inside active crates: `ryu-audio-resampler` stays active for ADPCM (`2.238x`) and gates `Resample` to `>= 2048` samples (since 240-sample resample measured `0.698x`); `ryu-maxwell-state` wires `PipelineUid.Equals` (`15.405x`) while keeping `GetHashCode` in C# (`0.991x` in Rust).
+- **13 wired crates disabled in `RYURUST_MODE=optimal` (`DefaultOptimal = false`)**:
+  - Measured slower or parity-neutral in `.NET 10` microbenchmarks (`RyurustBench`): `ryu-texture-matcher` (0.359x), `ryu-audio-mixer` (0.23x on steady-state `.NET 10` Tier-1 JIT for both `MixRamp 240` and `MixRampGrouped 16ch x 240`), `ryu-audio-fx` (1.012x), `ryu-tegra-mme` (0.398x), `ryu-vulkan-descriptors` (0.969x), `ryu-host1x-syncpoint` (0.255x), `ryu-kernel-sync` (0.769x / 0.80x).
+  - Measured regressive or net-neutral/high-FFI-overhead in real-game ablations: `ryu-gal-queue` (`CircularSpanPool`), plus the 5 per-call FFI-bound crates disabled in `v0.3.0` (`ryu-gpu-gpfifo`, `ryu-maxwell-state`, `ryu-video-vic`, `ryu-kernel-scheduler`, `ryu-surfaceflinger-queue`).
+  - Partial call-site gating inside active crates: `ryu-audio-resampler` stays active for ADPCM (`2.238x`) and gates `Resample` to `>= 2048` samples (since 240-sample resample measured `0.698x`).
 
 ### Headless testing environment notes (2026-12-04)
 

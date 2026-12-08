@@ -21,8 +21,8 @@ when a library isn't present.
 | :--- | :--- |
 | Crates | 32 |
 | Tests | All workspace unit & parity tests passing (`cargo test --workspace`) |
-| .NET 10 Parity & Microbench | 31/31 safe crates passed parity (`RyurustBench`); 23 active in `ACTIVE_LIBS` after ablation tuning |
-| Wired into Ryubing | All 32 crates have C# wrappers (`bindings/csharp/`); 31 safe crates live-wired (`ryu-shader-transpiler` bench-only stub); **23** enabled by default (`RYURUST_MODE=optimal`) |
+| .NET 10 Parity & Microbench | 31/31 safe crates passed parity (`RyurustBench`); 18 active in `ACTIVE_LIBS` after 9-game gameplay ablation tuning |
+| Wired into Ryubing | All 32 crates have C# wrappers (`bindings/csharp/`); 31 safe crates live-wired (`ryu-shader-transpiler` bench-only stub); **18** enabled by default (`RYURUST_MODE=optimal`) |
 | Platforms | x86_64 Linux and Windows (the Windows build and test suite run in CI). AVX2 paths are chosen at runtime with scalar fallbacks. |
 | License | MIT |
 
@@ -37,9 +37,9 @@ when a library isn't present.
 | | `ryu-tegra-swizzle` | Tegra block-linear ↔ linear layout conversion (1.3x at 512×512) | ● |
 | | `ryu-pixel-converter` | 16→32 bpp pixel format conversion ≥ 4 KiB (3.9–6.0x faster) | ● |
 | | `ryu-texture-matcher` | Texture-format compatibility check (0.36x vs C#; disabled by default) | ○ |
-| GPU | `ryu-gpu-gpfifo` | GPFIFO push-buffer method parser (6.35x faster) | ● |
+| GPU | `ryu-gpu-gpfifo` | GPFIFO push-buffer method parser (6.35x micro; disabled by default) | ○ |
 | | `ryu-tegra-mme` | Maxwell Macro Execution Engine interpreter (0.40x; disabled by default) | ○ |
-| | `ryu-maxwell-state` | `PipelineUid.Equals` (15.4x faster; `GetHashCode` stays in C#) | ● |
+| | `ryu-maxwell-state` | `PipelineUid.Equals` (15.4x micro; `GetHashCode` stays in C#, disabled by default) | ○ |
 | | `ryu-gal-queue` | `CircularSpanPool` span queue (1.085x micro, regressed p99/1%Low in SMP; disabled by default) | ○ |
 | | `ryu-host1x-syncpoint` | Host1x syncpoint / fence sequencing (0.26x; disabled by default) | ○ |
 | | `ryu-buffer-diff` | Dirty-range detection for UBOs ≥ 4 KiB (19.1x at 64 KiB) | ● |
@@ -48,7 +48,7 @@ when a library isn't present.
 | Shaders | `ryu-shader-transpiler` | Maxwell shader → SPIR-V (**incomplete prototype, not live-wired**) | — |
 | | `ryu-shader-cache` | Shader disk-cache guest/host TOC validation & parsing (8.75x faster) | ● |
 | Video | `ryu-video-nvdec` | VP9 IDCT 4×4 / 16×16 transforms (2.3–5.1x faster) | ● |
-| | `ryu-video-vic` | VIC surface blending (11.2x at 640×480) | ● |
+| | `ryu-video-vic` | VIC surface blending (11.2x at 640×480; disabled by default) | ○ |
 | Audio | `ryu-audio-dsp` | ClearBuffer / VolumeRamp DSP commands (1.6–8.3x faster) | ● |
 | | `ryu-audio-fx` | Biquad filter effects (1.01x parity; disabled by default) | ○ |
 | | `ryu-audio-mixer` | Multi-voice mix ramp (0.26x on 240 samples; disabled by default) | ○ |
@@ -56,9 +56,9 @@ when a library isn't present.
 | Memory | `ryu-memory-pagetable` | 48-bit guest virtual address page table (1.15x; verified in gameplay) | ● |
 | | `ryu-memory-tracking` | Atomic `ConcurrentBitmap` dirty tracking (8.26x on range checks) | ● |
 | Kernel / OS | `ryu-kernel-sync` | Address-arbiter wait tables (0.77x; disabled by default) | ○ |
-| | `ryu-kernel-scheduler` | Priority-bitmask thread scheduler (1.65x; verified in gameplay) | ● |
+| | `ryu-kernel-scheduler` | Priority-bitmask thread scheduler (1.65x micro; disabled by default) | ○ |
 | | `ryu-ipc-parser` | Horizon OS CMIF/TIPC IPC message parse/serialize (4.53x faster) | ● |
-| | `ryu-surfaceflinger-queue` | Binder `Parcel` read/write primitives (4.68x faster) | ● |
+| | `ryu-surfaceflinger-queue` | Binder `Parcel` read/write primitives (4.68x micro; disabled by default) | ○ |
 | Storage | `ryu-storage-fs` | PFS0 header fast verify (1.46x faster) | ● |
 | | `ryu-romfs-indexer` | RomFS path lookup for modded games (7.99x faster) | ● |
 | JIT | `ryu-jit-regalloc` | AVX2 `BitMap.Set`/`Clear` helpers ≥ 32 words (21.0x at 128 words) | ● |
@@ -110,8 +110,8 @@ It's an OCI artifact holding the release `.tar.xz` and its `.sha256`, not a
 runnable container image. Pull it with [ORAS](https://oras.land):
 
 ```bash
-oras pull ghcr.io/bang-raf/ryurust:0.2.0
-sha256sum -c ryurust-0.2.0-ryubing-1.3.352-linux_x64.tar.xz.sha256
+oras pull ghcr.io/bang-raf/ryurust:0.3.0
+sha256sum -c ryurust-0.3.0-ryubing-1.3.352-linux_x64.tar.xz.sha256
 ```
 
 ## Installation
