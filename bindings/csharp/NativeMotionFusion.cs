@@ -27,7 +27,7 @@ namespace Ryujinx.Input.Motion
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         private IntPtr _handle;
 
@@ -83,6 +83,11 @@ namespace Ryujinx.Input.Motion
             {
                 _handle = _create(samplePeriod, kp, ki);
             }
+
+            if (_handle == IntPtr.Zero)
+            {
+                GC.SuppressFinalize(this);
+            }
         }
 
         public void SetSamplePeriod(float period)
@@ -90,6 +95,7 @@ namespace Ryujinx.Input.Motion
             if (_handle != IntPtr.Zero && IsAvailable)
             {
                 _setPeriod(_handle, period);
+                GC.KeepAlive(this);
             }
         }
 
@@ -98,6 +104,7 @@ namespace Ryujinx.Input.Motion
             if (_handle != IntPtr.Zero && IsAvailable)
             {
                 _reset(_handle);
+                GC.KeepAlive(this);
             }
         }
 
@@ -111,6 +118,7 @@ namespace Ryujinx.Input.Motion
                 }
 
                 _update(_handle, ax, ay, az, gx, gy, gz);
+                GC.KeepAlive(this);
             }
         }
 
@@ -125,6 +133,7 @@ namespace Ryujinx.Input.Motion
                 y = q[1];
                 z = q[2];
                 w = q[3];
+                GC.KeepAlive(this);
             }
         }
 
@@ -135,6 +144,7 @@ namespace Ryujinx.Input.Motion
                 fixed (float* pM = matrix9)
                 {
                     _getMatrix(_handle, pM);
+                    GC.KeepAlive(this);
                     return true;
                 }
             }

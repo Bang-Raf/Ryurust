@@ -1,16 +1,13 @@
 # Native libraries enabled by default in RYURUST_MODE=optimal and shipped
 # by default in release packages (scripts/package-linux.sh, package-windows.sh).
-# All 23 libraries here passed .NET 10 parity and real-game ablation checks.
+# All 18 libraries here passed .NET 10 parity and real-gameplay ablation checks.
 ryu_audio_dsp
 ryu_audio_resampler
 ryu_buffer_diff
 ryu_common_hash
-ryu_gpu_gpfifo
 ryu_interval_tree
 ryu_ipc_parser
 ryu_jit_regalloc
-ryu_kernel_scheduler
-ryu_maxwell_state
 ryu_memory_pagetable
 ryu_memory_tracking
 ryu_motion_fusion
@@ -18,9 +15,7 @@ ryu_pixel_converter
 ryu_romfs_indexer
 ryu_shader_cache
 ryu_storage_fs
-ryu_surfaceflinger_queue
 ryu_tegra_swizzle
 ryu_texture_astc
 ryu_texture_bcn
 ryu_video_nvdec
-ryu_video_vic

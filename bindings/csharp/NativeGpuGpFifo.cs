@@ -50,7 +50,7 @@ namespace Ryujinx.Graphics.Gpu.Engine.GPFifo
     public static unsafe class NativeGpuGpFifo
     {
         private const string LibraryName = "ryu_gpu_gpfifo";
-        internal const bool DefaultOptimal = true;
+        internal const bool DefaultOptimal = false;
 
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int*, nuint, NativeGpfifoState*, NativeGpfifoParsedMethod*, nuint, nuint*, int> _parseChunk;
@@ -64,7 +64,7 @@ namespace Ryujinx.Graphics.Gpu.Engine.GPFifo
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeGpuGpFifo()
         {

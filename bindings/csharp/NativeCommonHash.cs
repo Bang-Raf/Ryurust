@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Ryujinx.Common
 {
@@ -22,7 +23,7 @@ namespace Ryujinx.Common
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeCommonHash()
         {
@@ -62,45 +63,51 @@ namespace Ryujinx.Common
 
         private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
+        [SkipLocalsInit]
         public static bool TryComputeHash(ReadOnlySpan<byte> input, out Hash128 hash)
         {
-            hash = default;
             if (!IsAvailable)
             {
+                hash = default;
                 return false;
             }
 
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
-            Hash128 tmp = default;
+            Unsafe.SkipInit(out hash);
             fixed (byte* pIn = input)
+            fixed (Hash128* pOut = &hash)
             {
-                if (_hash128(pIn, (nuint)input.Length, &tmp) == 0)
+                if (_hash128(pIn, (nuint)input.Length, pOut) == 0)
                 {
-                    hash = tmp;
                     return true;
                 }
             }
+
+            hash = default;
             return false;
         }
 
+        [SkipLocalsInit]
         public static bool TryComputeHashWithSeed(ReadOnlySpan<byte> input, ulong seed, out Hash128 hash)
         {
-            hash = default;
             if (!IsAvailable)
             {
+                hash = default;
                 return false;
             }
 
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
-            Hash128 tmp = default;
+            Unsafe.SkipInit(out hash);
             fixed (byte* pIn = input)
+            fixed (Hash128* pOut = &hash)
             {
-                if (_hash128Seed(pIn, (nuint)input.Length, seed, &tmp) == 0)
+                if (_hash128Seed(pIn, (nuint)input.Length, seed, pOut) == 0)
                 {
-                    hash = tmp;
                     return true;
                 }
             }
+
+            hash = default;
             return false;
         }
 

@@ -7,7 +7,7 @@ namespace Ryujinx.Common
     public static unsafe class NativeMaxwellState
     {
         private const string LibraryName = "ryu_maxwell_state";
-        internal const bool DefaultOptimal = true;
+        internal const bool DefaultOptimal = false;
 
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr> _create;
@@ -37,7 +37,7 @@ namespace Ryujinx.Common
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeMaxwellState()
         {

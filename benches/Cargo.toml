@@ -9,7 +9,7 @@ description = "Criterion benchmark suite for every Ryurust crate"
 path = "lib.rs"
 bench = false
 
-[dependencies]
+[dev-dependencies]
 ryu-audio-dsp = { path = "../crates/ryu-audio-dsp" }
 ryu-audio-fx = { path = "../crates/ryu-audio-fx" }
 ryu-audio-mixer = { path = "../crates/ryu-audio-mixer" }
@@ -42,8 +42,6 @@ ryu-texture-matcher = { path = "../crates/ryu-texture-matcher" }
 ryu-video-nvdec = { path = "../crates/ryu-video-nvdec" }
 ryu-video-vic = { path = "../crates/ryu-video-vic" }
 ryu-vulkan-descriptors = { path = "../crates/ryu-vulkan-descriptors" }
-
-[dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 [[bench]]

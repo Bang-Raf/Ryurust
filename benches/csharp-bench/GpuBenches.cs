@@ -169,20 +169,68 @@ namespace RyurustBench
             RyurustRuntime.BypassNative = false;
             rsNeq = !a.Equals(ref c);
 
-            bool parity = csEq && rsEq && csNeq && rsNeq && rsHash == c.GetHashCode() == false; // c differs -> hashes valid
-            parity = csEq && rsEq && csNeq && rsNeq && csHash != 0 && rsHash != 0;
+            bool parity = csEq && rsEq && csNeq && rsNeq && csHash != 0 && rsHash != 0 && rsHash != c.GetHashCode();
 
-            RyurustRuntime.BypassNative = true;
-            var (_, csEqNs) = BenchRunner.Measure(() => BenchRunner.Consume(a.Equals(ref b)), 30000);
-            var (_, csHashNs) = BenchRunner.Measure(() => BenchRunner.Consume(a.GetHashCode()), 30000);
-            RyurustRuntime.BypassNative = false;
-            var (_, rsEqNs) = BenchRunner.Measure(() => BenchRunner.Consume(a.Equals(ref b)), 30000);
-            var (_, rsHashNs) = BenchRunner.Measure(() => BenchRunner.Consume(a.GetHashCode()), 30000);
+            // Benchmark bulk Maxwell 3D register shadow state scanning (14,336 bytes / 3,584 registers).
+            const int regCount = 3584;
+            const int stateBytes = regCount * 4;
+            byte[] current = new byte[stateBytes];
+            byte[] shadow = new byte[stateBytes];
+            byte[] regGroup = new byte[regCount];
+            IntPtr tracker = NativeMaxwellState.CreateTracker();
+            bool trackerParity = tracker != IntPtr.Zero;
 
-            double spEq = csEqNs / Math.Max(1.0, rsEqNs);
-            double spHash = csHashNs / Math.Max(1.0, rsHashNs);
-            results.Add(new("ryu-maxwell-state", "PipelineUid.Equals", parity, parity ? "exact" : "mismatch", csEqNs, rsEqNs, spEq, spEq > 1.05 ? "keep" : "disable"));
-            results.Add(new("ryu-maxwell-state", "PipelineUid.GetHashCode", parity, parity ? "exact" : "mismatch", csHashNs, rsHashNs, spHash, spHash > 1.05 ? "keep" : "disable"));
+            for (int g = 0; g < 64; g++)
+            {
+                uint startReg = (uint)(g * 56);
+                NativeMaxwellState.MapRange(tracker, startReg * 4, 56 * 4, (byte)g);
+                for (int r = 0; r < 56; r++)
+                {
+                    regGroup[startReg + r] = (byte)(g + 1);
+                }
+            }
+
+            // Flip 4 scattered registers across 4 distinct groups.
+            current[16] = 1;
+            current[512] = 2;
+            current[4096] = 3;
+            current[12000] = 4;
+
+            ulong csMask = ScanChangesCSharp(current, shadow, regGroup);
+            NativeMaxwellState.ClearDirty(tracker, ulong.MaxValue);
+            ulong rsMask = NativeMaxwellState.ScanChanges(tracker, current, shadow);
+            trackerParity &= csMask == rsMask && rsMask != 0;
+
+            var (_, csScanNs) = BenchRunner.Measure(() => BenchRunner.Consume(ScanChangesCSharp(current, shadow, regGroup)), 2000);
+            var (_, rsScanNs) = BenchRunner.Measure(() =>
+            {
+                NativeMaxwellState.ClearDirty(tracker, ulong.MaxValue);
+                BenchRunner.Consume(NativeMaxwellState.ScanChanges(tracker, current, shadow));
+            }, 2000);
+            NativeMaxwellState.DestroyTracker(tracker);
+
+            double spScan = csScanNs / Math.Max(1.0, rsScanNs);
+            results.Add(new("ryu-maxwell-state", "PipelineUid Equals parity", parity, parity ? "exact" : "mismatch", 0, 0, 1.0, parity ? "keep" : "fail"));
+            results.Add(new("ryu-maxwell-state", "ScanChanges 14KB regs", trackerParity, trackerParity ? $"mask=0x{rsMask:X}" : "mismatch", csScanNs, rsScanNs, spScan, spScan > 1.05 ? "keep" : "disable"));
+        }
+
+        private static ulong ScanChangesCSharp(ReadOnlySpan<byte> current, ReadOnlySpan<byte> shadow, ReadOnlySpan<byte> regGroup)
+        {
+            ulong mask = 0;
+            ReadOnlySpan<uint> curU32 = MemoryMarshal.Cast<byte, uint>(current);
+            ReadOnlySpan<uint> shadU32 = MemoryMarshal.Cast<byte, uint>(shadow);
+            for (int i = 0; i < curU32.Length; i++)
+            {
+                if (curU32[i] != shadU32[i])
+                {
+                    byte grp = regGroup[i];
+                    if (grp != 0)
+                    {
+                        mask |= 1UL << (grp - 1);
+                    }
+                }
+            }
+            return mask;
         }
 
         public static void RunVulkanDescriptors(List<BenchCaseResult> results)

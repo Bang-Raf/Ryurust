@@ -253,6 +253,8 @@ pub fn convert_linear_to_block_linear(
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+const PARALLEL_SWIZZLE_MIN_BYTES: usize = 2 * 1024 * 1024;
+
 /// Converts Tegra Block-Linear surface to linear pitch layout using Rayon multi-threading.
 pub fn convert_block_linear_to_linear_parallel(
     dst: &mut [u8],
@@ -265,8 +267,22 @@ pub fn convert_block_linear_to_linear_parallel(
 ) -> Result<(), SwizzleError> {
     #[cfg(feature = "parallel")]
     {
-        // For small images (<128 rows), thread dispatch overhead outweighs gain
-        if height < 128 {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        if bytes_per_pixel == 0 || bytes_per_pixel > 16 {
+            return Err(SwizzleError::InvalidBytesPerPixel);
+        }
+        if gob_blocks_in_y == 0 || !gob_blocks_in_y.is_power_of_two() {
+            return Err(SwizzleError::InvalidGobBlocks);
+        }
+
+        let total_lin_bytes = width.saturating_mul(height).saturating_mul(bytes_per_pixel);
+        // Check byte threshold & height before querying Rayon so small textures never touch the pool.
+        if total_lin_bytes < PARALLEL_SWIZZLE_MIN_BYTES
+            || height < 128
+            || rayon::current_num_threads() <= 2
+        {
             return convert_block_linear_to_linear(
                 dst,
                 src,
@@ -276,16 +292,6 @@ pub fn convert_block_linear_to_linear_parallel(
                 bytes_per_pixel,
                 gob_blocks_in_y,
             );
-        }
-
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        if bytes_per_pixel == 0 || bytes_per_pixel > 16 {
-            return Err(SwizzleError::InvalidBytesPerPixel);
-        }
-        if gob_blocks_in_y == 0 || !gob_blocks_in_y.is_power_of_two() {
-            return Err(SwizzleError::InvalidGobBlocks);
         }
 
         let alignment = GOB_STRIDE / bytes_per_pixel;
@@ -394,8 +400,24 @@ pub fn convert_linear_to_block_linear_parallel(
 ) -> Result<(), SwizzleError> {
     #[cfg(feature = "parallel")]
     {
-        let rob_height = gob_blocks_in_y * GOB_HEIGHT;
-        if height < rob_height * 2 {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        if bytes_per_pixel == 0 || bytes_per_pixel > 16 {
+            return Err(SwizzleError::InvalidBytesPerPixel);
+        }
+        if gob_blocks_in_y == 0 || !gob_blocks_in_y.is_power_of_two() {
+            return Err(SwizzleError::InvalidGobBlocks);
+        }
+
+        let Some(rob_height) = gob_blocks_in_y.checked_mul(GOB_HEIGHT) else {
+            return Err(SwizzleError::InvalidGobBlocks);
+        };
+        let total_lin_bytes = width.saturating_mul(height).saturating_mul(bytes_per_pixel);
+        if total_lin_bytes < PARALLEL_SWIZZLE_MIN_BYTES
+            || rob_height.checked_mul(2).is_none_or(|min_h| height < min_h)
+            || rayon::current_num_threads() <= 2
+        {
             return convert_linear_to_block_linear(
                 dst,
                 src,
@@ -405,16 +427,6 @@ pub fn convert_linear_to_block_linear_parallel(
                 bytes_per_pixel,
                 gob_blocks_in_y,
             );
-        }
-
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        if bytes_per_pixel == 0 || bytes_per_pixel > 16 {
-            return Err(SwizzleError::InvalidBytesPerPixel);
-        }
-        if gob_blocks_in_y == 0 || !gob_blocks_in_y.is_power_of_two() {
-            return Err(SwizzleError::InvalidGobBlocks);
         }
 
         let alignment = GOB_STRIDE / bytes_per_pixel;

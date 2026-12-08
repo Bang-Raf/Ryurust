@@ -9,7 +9,7 @@ use crate::swizzle::SwizzleError;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-const PARALLEL_THRESHOLD_BYTES: usize = 128 * 1024;
+const PARALLEL_THRESHOLD_BYTES: usize = 2 * 1024 * 1024;
 const BL2LIN_ROWS_PER_BAND: usize = 32;
 
 /// Descriptor matching C# `NativeTegraSwizzle.RyuSwizzleSurfaceDesc` (`#[repr(C)]`).
@@ -379,7 +379,10 @@ pub fn convert_surface_bl_to_linear(
     };
 
     #[cfg(feature = "parallel")]
-    if plan.total_lin_bytes >= PARALLEL_THRESHOLD_BYTES && jobs.len() > 1 {
+    if plan.total_lin_bytes >= PARALLEL_THRESHOLD_BYTES
+        && jobs.len() > 1
+        && rayon::current_num_threads() > 2
+    {
         jobs.par_iter().for_each(run_job);
         return Ok(());
     }
@@ -465,7 +468,10 @@ pub fn convert_surface_linear_to_bl(
     };
 
     #[cfg(feature = "parallel")]
-    if plan.total_lin_bytes >= PARALLEL_THRESHOLD_BYTES && jobs.len() > 1 {
+    if plan.total_lin_bytes >= PARALLEL_THRESHOLD_BYTES
+        && jobs.len() > 1
+        && rayon::current_num_threads() > 2
+    {
         jobs.par_iter().for_each(run_job);
         return Ok(());
     }

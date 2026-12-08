@@ -997,6 +997,9 @@ pub fn idct8x8_64_add(input: &[i32], dest: &mut [u8], stride: usize) {
         for j in 0..8 {
             temp_in[j] = intermediate[j * 8 + i];
         }
+        if row_is_zero(&temp_in) {
+            continue;
+        }
         idct8(&temp_in, &mut temp_out);
         for (j, &out) in temp_out.iter().enumerate() {
             let row_offset = j * stride;
@@ -1091,6 +1094,9 @@ pub fn idct16x16_256_add(input: &[i32], dest: &mut [u8], stride: usize) {
         for j in 0..16 {
             temp_in[j] = intermediate[j * 16 + i];
         }
+        if row_is_zero(&temp_in) {
+            continue;
+        }
         idct16(&temp_in, &mut temp_out);
         for (j, &out) in temp_out.iter().enumerate() {
             let row_offset = j * stride;
@@ -1146,8 +1152,6 @@ pub fn idct32x32_1024_add(input: &[i32], dest: &mut [u8], stride: usize) {
                 &input[i * 32..(i + 1) * 32],
                 &mut intermediate[i * 32..(i + 1) * 32],
             );
-        } else {
-            intermediate[i * 32..(i + 1) * 32].fill(0);
         }
     }
 
@@ -1155,6 +1159,9 @@ pub fn idct32x32_1024_add(input: &[i32], dest: &mut [u8], stride: usize) {
     for i in 0..32 {
         for j in 0..32 {
             temp_in[j] = intermediate[j * 32 + i];
+        }
+        if row_is_zero(&temp_in) {
+            continue;
         }
         idct32(&temp_in, &mut temp_out);
         for (j, &out) in temp_out.iter().enumerate() {
@@ -1170,5 +1177,74 @@ pub fn idct32x32_add(input: &[i32], dest: &mut [u8], stride: usize, eob: i32) {
         idct32x32_1_add(input, dest, stride);
     } else {
         idct32x32_1024_add(input, dest, stride);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idct_full_no_col_skip<const N: usize, const NN: usize>(
+        input: &[i32],
+        dest: &mut [u8],
+        stride: usize,
+        shift: u32,
+        fn1d: fn(&[i32], &mut [i32]),
+    ) {
+        let mut intermediate = vec![0i32; NN];
+        for r in 0..N {
+            fn1d(
+                &input[r * N..(r + 1) * N],
+                &mut intermediate[r * N..(r + 1) * N],
+            );
+        }
+        let mut col_in = vec![0i32; N];
+        let mut col_out = vec![0i32; N];
+        for c in 0..N {
+            for (r, slot) in col_in.iter_mut().enumerate() {
+                *slot = intermediate[r * N + c];
+            }
+            fn1d(&col_in, &mut col_out);
+            for (r, &val) in col_out.iter().enumerate() {
+                let row_offset = r * stride;
+                dest[row_offset + c] =
+                    clip_pixel_add(dest[row_offset + c], round_power_of_two(val as i64, shift));
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_non_dc_with_zero_columns_matches_unskipped_reference() {
+        // Test 8x8, 16x16, and 32x32 with non-DC sparse patterns (including a value whose low
+        // 16 bits are zero, e.g. 65536) and verify bit-identity with full column passes.
+        let mut in8 = [0i32; 64];
+        in8[1] = 32;
+        in8[8 + 2] = -64;
+        in8[24 + 4] = 65536;
+        let mut ref8 = [120u8; 64];
+        let mut act8 = ref8;
+        idct_full_no_col_skip::<8, 64>(&in8, &mut ref8, 8, 5, idct8);
+        idct8x8_add(&in8, &mut act8, 8, 29);
+        assert_eq!(act8, ref8);
+
+        let mut in16 = [0i32; 256];
+        in16[1] = 48;
+        in16[16 * 3 + 4] = 65536;
+        in16[16 * 5 + 8] = -120;
+        let mut ref16 = [128u8; 256];
+        let mut act16 = ref16;
+        idct_full_no_col_skip::<16, 256>(&in16, &mut ref16, 16, 6, idct16);
+        idct16x16_add(&in16, &mut act16, 16, 89);
+        assert_eq!(act16, ref16);
+
+        let mut in32 = [0i32; 1024];
+        in32[2] = 96;
+        in32[32 * 4 + 16] = 65536;
+        in32[32 * 7 + 20] = -40;
+        let mut ref32 = [132u8; 1024];
+        let mut act32 = ref32;
+        idct_full_no_col_skip::<32, 1024>(&in32, &mut ref32, 32, 6, idct32);
+        idct32x32_add(&in32, &mut act32, 32, 245);
+        assert_eq!(act32, ref32);
     }
 }

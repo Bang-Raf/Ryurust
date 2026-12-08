@@ -31,7 +31,7 @@ namespace Ryujinx.Memory.Tracking
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeMemoryTracking()
         {
@@ -89,25 +89,39 @@ namespace Ryujinx.Memory.Tracking
 
         public static IntPtr Create(nuint bitCount, bool initialSet) => IsAvailable ? _create(bitCount, initialSet ? 1 : 0) : IntPtr.Zero;
         public static void Destroy(IntPtr bm) { if (bm != IntPtr.Zero && _destroy != null) _destroy(bm); }
-        public static bool IsSet(IntPtr bm, nuint bit) => _isSet(bm, bit) == 1;
+        public static bool IsSet(IntPtr bm, nuint bit)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            return _isSet(bm, bit) == 1;
+        }
         public static bool IsSetRange(IntPtr bm, nuint start, nuint end)
         {
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             return _isSetRange(bm, start, end) == 1;
         }
-        public static void Set(IntPtr bm, nuint bit, bool value) => _set(bm, bit, value ? 1 : 0);
+        public static void Set(IntPtr bm, nuint bit, bool value)
+        {
+            if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
+            _set(bm, bit, value ? 1 : 0);
+        }
         public static void SetRange(IntPtr bm, nuint start, nuint end, bool value)
         {
             if (RyurustRuntime.StatsEnabled) RyurustRuntime.RecordCall(_runtimeId);
             _setRange(bm, start, end, value ? 1 : 0);
         }
-        public static bool AnySet(IntPtr bm) => _anySet(bm) == 1;
-        public static void Clear(IntPtr bm) => _clear(bm);
-        public static nuint CountSet(IntPtr bm) => _countSet(bm);
+        public static bool AnySet(IntPtr bm) => bm != IntPtr.Zero && IsAvailable && _anySet(bm) == 1;
+        public static void Clear(IntPtr bm) { if (bm != IntPtr.Zero && IsAvailable) _clear(bm); }
+        public static nuint CountSet(IntPtr bm) => bm == IntPtr.Zero || !IsAvailable ? 0 : _countSet(bm);
         public static bool FindNextSet(IntPtr bm, nuint fromBit, out nuint bit)
         {
+            if (bm == IntPtr.Zero || !IsAvailable)
+            {
+                bit = 0;
+                return false;
+            }
+
             nuint b = 0;
-            bool ok = _findNextSet(bm, fromBit, &b) == 1;
+            bool ok = _findNextSet(bm, fromBit, &b) == 0;
             bit = b;
             return ok;
         }

@@ -2,6 +2,7 @@ using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Ryujinx.HLE.HOS.Ipc
@@ -94,7 +95,7 @@ namespace Ryujinx.HLE.HOS.Ipc
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeIpcParser()
         {
@@ -138,11 +139,12 @@ namespace Ryujinx.HLE.HOS.Ipc
 
         private static IntPtr GetExportPtr(IntPtr handle, string name) => RyurustRuntime.GetExportPtr(handle, name, _missingExports);
 
+        [SkipLocalsInit]
         public static bool TryParse(ReadOnlySpan<byte> data, long cmdPtr, out NativeParsedIpcMessage parsed)
         {
-            parsed = default;
             if (!IsAvailable || data.Length < 8)
             {
+                parsed = default;
                 return false;
             }
 
@@ -151,11 +153,18 @@ namespace Ryujinx.HLE.HOS.Ipc
                 RyurustRuntime.RecordCall(_runtimeId);
             }
 
+            Unsafe.SkipInit(out parsed);
             fixed (byte* pData = data)
             fixed (NativeParsedIpcMessage* pParsed = &parsed)
             {
-                return _parse(pData, (nuint)data.Length, cmdPtr, pParsed) == 0;
+                if (_parse(pData, (nuint)data.Length, cmdPtr, pParsed) == 0)
+                {
+                    return true;
+                }
             }
+
+            parsed = default;
+            return false;
         }
 
         public static bool TrySerializeCmif(ref NativeParsedIpcMessage msg, ReadOnlySpan<byte> rawData, long cmdPtr, ulong recvListAddr, Span<byte> output, out int bytesWritten)

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -30,11 +31,19 @@ namespace Ryujinx.Common
         }
 
         private const int MaxLibraries = 64;
+        private const int CounterStride = 8;
 
         public static readonly RuntimeMode Mode;
         public static readonly bool StatsEnabled;
         public static readonly bool BootProfileEnabled;
+        public static readonly bool AllowBypass = string.Equals(
+            Assembly.GetEntryAssembly()?.GetName().Name,
+            "RyurustBench",
+            StringComparison.Ordinal);
         public static volatile bool BypassNative;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsActive(bool isAvailable) => isAvailable && (!AllowBypass || !BypassNative);
 
         private static readonly HashSet<string> _onlySet;
         private static readonly HashSet<string> _enableSet;
@@ -45,8 +54,8 @@ namespace Ryujinx.Common
         private static readonly bool[] _available = new bool[MaxLibraries];
         private static readonly bool[] _optimal = new bool[MaxLibraries];
         private static readonly string[] _status = new string[MaxLibraries];
-        private static readonly long[] _callCounts = new long[MaxLibraries];
-        private static readonly long[] _fallbackCounts = new long[MaxLibraries];
+        private static readonly long[] _callCounts = new long[MaxLibraries * CounterStride];
+        private static readonly long[] _fallbackCounts = new long[MaxLibraries * CounterStride];
         private static int _registeredCount;
 
         public static int DefaultRayonThreads(int logicalCores) => Math.Clamp(logicalCores / 2, 2, 6);
@@ -97,6 +106,30 @@ namespace Ryujinx.Common
             return set;
         }
 
+        private static readonly HashSet<string> _defaultOptimalSet = new(StringComparer.Ordinal)
+        {
+            "ryu_audio_dsp",
+            "ryu_audio_resampler",
+            "ryu_buffer_diff",
+            "ryu_common_hash",
+            "ryu_interval_tree",
+            "ryu_ipc_parser",
+            "ryu_jit_regalloc",
+            "ryu_memory_pagetable",
+            "ryu_memory_tracking",
+            "ryu_motion_fusion",
+            "ryu_pixel_converter",
+            "ryu_romfs_indexer",
+            "ryu_shader_cache",
+            "ryu_storage_fs",
+            "ryu_tegra_swizzle",
+            "ryu_texture_astc",
+            "ryu_texture_bcn",
+            "ryu_video_nvdec",
+        };
+
+        public static bool IsDefaultOptimal(string libraryName) => _defaultOptimalSet.Contains(Normalize(libraryName));
+
         public static bool IsEnabled(string libraryName, bool defaultOptimal)
         {
             string key = Normalize(libraryName);
@@ -126,6 +159,11 @@ namespace Ryujinx.Common
 
         public static int RegisterLibrary(string libraryName, bool isAvailable, bool defaultOptimal, string status)
         {
+            if (!isAvailable && !IsEnabled(libraryName, defaultOptimal))
+            {
+                return -1;
+            }
+
             lock (_regLock)
             {
                 for (int i = 0; i < _registeredCount; i++)
@@ -157,7 +195,7 @@ namespace Ryujinx.Common
         {
             if (StatsEnabled && (uint)id < (uint)MaxLibraries)
             {
-                Interlocked.Increment(ref _callCounts[id]);
+                Interlocked.Increment(ref _callCounts[id * CounterStride]);
             }
         }
 
@@ -165,7 +203,7 @@ namespace Ryujinx.Common
         {
             if (StatsEnabled && (uint)id < (uint)MaxLibraries)
             {
-                Interlocked.Increment(ref _fallbackCounts[id]);
+                Interlocked.Increment(ref _fallbackCounts[id * CounterStride]);
             }
         }
 
@@ -177,8 +215,8 @@ namespace Ryujinx.Common
                 sb.AppendLine($"=== Ryurust Runtime Summary (Mode={Mode}, Stats={StatsEnabled}, Registered={_registeredCount}) ===");
                 for (int i = 0; i < _registeredCount; i++)
                 {
-                    long calls = Interlocked.Read(ref _callCounts[i]);
-                    long fallbacks = Interlocked.Read(ref _fallbackCounts[i]);
+                    long calls = Interlocked.Read(ref _callCounts[i * CounterStride]);
+                    long fallbacks = Interlocked.Read(ref _fallbackCounts[i * CounterStride]);
                     sb.AppendLine($"  - {_names[i],-26} avail={_available[i],-5} opt={_optimal[i],-5} calls={calls,10} fallbacks={fallbacks,10} ({_status[i]})");
                 }
                 return sb.ToString();
@@ -193,6 +231,11 @@ namespace Ryujinx.Common
         public static IntPtr LoadNativeLibrary(string libraryName, Assembly callingAssembly, out string loadedFrom)
         {
             loadedFrom = null;
+            if (!IsEnabled(libraryName, IsDefaultOptimal(libraryName)))
+            {
+                return IntPtr.Zero;
+            }
+
             string ext = OperatingSystem.IsWindows() ? ".dll" : (OperatingSystem.IsMacOS() ? ".dylib" : ".so");
             string prefix = OperatingSystem.IsWindows() ? string.Empty : "lib";
             string fileName = $"{prefix}{libraryName}{ext}";
@@ -255,6 +298,10 @@ namespace Ryujinx.Common
             else if (isLoaded && !isEnabled)
             {
                 Logger.Info?.Print(LogClass.Application, $"Ryurust: loaded {libraryName} from {loadedFrom}, disabled by runtime policy (Mode={Mode}), using C#");
+            }
+            else if (!isLoaded && !IsEnabled(libraryName, IsDefaultOptimal(libraryName)))
+            {
+                return;
             }
             else if (loadedFrom == null && loadFailure == null)
             {

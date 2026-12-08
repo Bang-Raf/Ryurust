@@ -8,7 +8,7 @@ namespace Ryujinx.HLE.HOS.Kernel.Threading
     public static unsafe class NativeKernelScheduler
     {
         private const string LibraryName = "ryu_kernel_scheduler";
-        internal const bool DefaultOptimal = true;
+        internal const bool DefaultOptimal = false;
 
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr> _create;
@@ -40,7 +40,7 @@ namespace Ryujinx.HLE.HOS.Kernel.Threading
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeKernelScheduler()
         {

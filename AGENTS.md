@@ -26,7 +26,7 @@ CI (`.github/workflows/ci.yml`) runs `scripts/verify-quality-gate.sh --ci` on ev
 3. Clean patch application of `integration/ryubing/ryurust-integration.patch` onto the pinned `integration/ryubing/BASE` commit (`Directory.Build.props`, `distribution/linux/Ryujinx.sh`, all `35+` new `Native*.cs` / diagnostic / launcher files, byte-for-byte parity with `bindings/csharp/*.cs`).
    - Always include new files and root build props when regenerating the patch:
      `git -C build/ryubing-src add -N Directory.Build.props distribution/ src/ && git -C build/ryubing-src diff -- Directory.Build.props distribution/ src/ > integration/ryubing/ryurust-integration.patch`.
-4. `scripts/check-exports.py` (`--libs-file integration/ryubing/ALL_LIBS`) passing all wired FFI symbols (`318/318` exports) on `target/release`.
+4. `scripts/check-exports.py` (`--libs-file integration/ryubing/ALL_LIBS`) passing all wired FFI symbols (`319/319` exports) on `target/release`.
 5. `RyurustBench` (`100%` parity across all 31 safe crates + `ryu-gameplay-fixes` + every crate in `ACTIVE_LIBS` achieving `speedup > 1.0x` against `.NET 10` C# in the same run).
 
 ## 3. Same-Run Counterbalanced Measurement Rule
@@ -43,4 +43,4 @@ CI (`.github/workflows/ci.yml`) runs `scripts/verify-quality-gate.sh --ci` on ev
 - **Do not gate cross-OS GPU hardware quirks on Windows-only checks.** Always evaluate Vulkan driver behavior across Linux Mesa (ANV / RADV) as well as Windows (e.g., `GetGatherBiasPrecision` for `Vendor.Intel` / `Vendor.Amd`, `HasPushDescriptorsBug` for Intel Arc / Lunar Lake / Battlemage on both Windows and Linux).
 - **Always bump `DiskCacheHostStorage.CodeGenVersion`** whenever shader translation passes change SPIR-V output so stale host shader caches rebuild cleanly from `guest.data` without forcing users to delete their shader collection.
 - **Add a deterministic regression check in [`benches/csharp-bench/GameplayBugfixBenches.cs`](benches/csharp-bench/GameplayBugfixBenches.cs)** for every emulator-level C# or FFI integration fix.
-- **Host safety defaults:** keep `gamemoderun` opt-in (`RYURUST_GAMEMODE=1`) and keep `RAYON_NUM_THREADS` clamped (`DefaultRayonThreads`) so hybrid P+E CPUs neither pin to 4 cores nor oversubscribe guest emulation threads.
+- **Host safety defaults:** keep `gamemoderun` enabled by default (`RYURUST_GAMEMODE=0` to opt out) so hybrid CPUs (where only P-cores carry shared L3 cache) keep hot guest JIT and GPU threads on the P-core cluster, and scale `RAYON_NUM_THREADS` down accordingly when GameMode is active (`DefaultRayonThreads` otherwise).

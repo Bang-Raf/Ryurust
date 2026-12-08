@@ -9,7 +9,7 @@ namespace Ryujinx.HLE.HOS.Services.SurfaceFlinger
     public static unsafe class NativeSurfaceFlingerQueue
     {
         private const string LibraryName = "ryu_surfaceflinger_queue";
-        internal const bool DefaultOptimal = true;
+        internal const bool DefaultOptimal = false;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct QueueItemNative
@@ -57,7 +57,7 @@ namespace Ryujinx.HLE.HOS.Services.SurfaceFlinger
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeSurfaceFlingerQueue()
         {

@@ -448,19 +448,19 @@ unsafe fn bitset_or_avx2_inner(dst: &mut [u64], src: &[u64], len: usize) -> bool
     let mut i = 0;
     let d_ptr = dst.as_mut_ptr() as *mut __m256i;
     let s_ptr = src.as_ptr() as *const __m256i;
-    let mut acc = _mm256_setzero_si256();
+    let mut modified = false;
 
     while i + 4 <= len {
         let vd = _mm256_loadu_si256(d_ptr.add(i / 4));
         let vs = _mm256_loadu_si256(s_ptr.add(i / 4));
         let diff = _mm256_andnot_si256(vd, vs);
-        let r = _mm256_or_si256(vd, vs);
-        acc = _mm256_or_si256(acc, diff);
-        _mm256_storeu_si256(d_ptr.add(i / 4), r);
+        if _mm256_testz_si256(diff, diff) == 0 {
+            let r = _mm256_or_si256(vd, vs);
+            modified = true;
+            _mm256_storeu_si256(d_ptr.add(i / 4), r);
+        }
         i += 4;
     }
-
-    let mut modified = _mm256_testz_si256(acc, acc) == 0;
 
     while i < len {
         let old = *dst.get_unchecked(i);
@@ -511,19 +511,19 @@ unsafe fn bitset_and_not_avx2_inner(dst: &mut [u64], src: &[u64], len: usize) ->
     let mut i = 0;
     let d_ptr = dst.as_mut_ptr() as *mut __m256i;
     let s_ptr = src.as_ptr() as *const __m256i;
-    let mut acc = _mm256_setzero_si256();
+    let mut modified = false;
 
     while i + 4 <= len {
         let vd = _mm256_loadu_si256(d_ptr.add(i / 4));
         let vs = _mm256_loadu_si256(s_ptr.add(i / 4));
         let diff = _mm256_and_si256(vd, vs);
-        let r = _mm256_andnot_si256(vs, vd);
-        acc = _mm256_or_si256(acc, diff);
-        _mm256_storeu_si256(d_ptr.add(i / 4), r);
+        if _mm256_testz_si256(diff, diff) == 0 {
+            let r = _mm256_andnot_si256(vs, vd);
+            modified = true;
+            _mm256_storeu_si256(d_ptr.add(i / 4), r);
+        }
         i += 4;
     }
-
-    let mut modified = _mm256_testz_si256(acc, acc) == 0;
 
     while i < len {
         let old = *dst.get_unchecked(i);

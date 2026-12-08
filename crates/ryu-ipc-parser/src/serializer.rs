@@ -54,40 +54,156 @@ fn validate_counts(msg: &ParsedIpcMessage, include_ptr: bool) -> Result<(), IpcS
     Ok(())
 }
 
-fn handle_stream_len(msg: &ParsedIpcMessage) -> usize {
-    if msg.handle_desc_enabled == 0 {
+/// Active-slice view over a `ParsedIpcMessage`, allowing safe serialization from
+/// partially-initialized (`MaybeUninit`) structs whose active `0..count` slots were populated.
+pub(crate) struct ActiveIpcView<'a> {
+    pub msg_type: u32,
+    pub handle_desc_enabled: bool,
+    pub has_pid: bool,
+    pub pid: u64,
+    pub copy_handles: &'a [i32],
+    pub move_handles: &'a [i32],
+    pub ptr_buffs: &'a [IpcPtrBufferDesc],
+    pub send_buffs: &'a [IpcBufferDesc],
+    pub recv_buffs: &'a [IpcBufferDesc],
+    pub xchg_buffs: &'a [IpcBufferDesc],
+}
+
+impl<'a> ActiveIpcView<'a> {
+    fn from_ref(msg: &'a ParsedIpcMessage, include_ptr: bool) -> Result<Self, IpcSerializeError> {
+        validate_counts(msg, include_ptr)?;
+        let hnd = msg.handle_desc_enabled != 0;
+        let (has_pid, pid, copy_count, move_count) = if hnd {
+            (
+                msg.handle_desc.has_pid != 0,
+                msg.handle_desc.pid,
+                msg.handle_desc.copy_count as usize,
+                msg.handle_desc.move_count as usize,
+            )
+        } else {
+            (false, 0, 0, 0)
+        };
+        Ok(Self {
+            msg_type: msg.msg_type,
+            handle_desc_enabled: hnd,
+            has_pid,
+            pid,
+            copy_handles: &msg.handle_desc.copy_handles[..copy_count],
+            move_handles: &msg.handle_desc.move_handles[..move_count],
+            ptr_buffs: &msg.ptr_buffs[..msg.ptr_buff_count as usize],
+            send_buffs: &msg.send_buffs[..msg.send_buff_count as usize],
+            recv_buffs: &msg.recv_buffs[..msg.recv_buff_count as usize],
+            xchg_buffs: &msg.xchg_buffs[..msg.xchg_buff_count as usize],
+        })
+    }
+
+    /// # Safety
+    /// `msg` must be aligned and readable for all fixed scalar header fields and active array
+    /// ranges `0..min(count, MAX_*)`; unused tail elements past `count` need not be initialized.
+    pub(crate) unsafe fn from_raw(
+        msg: *const ParsedIpcMessage,
+        include_ptr: bool,
+    ) -> Result<Self, IpcSerializeError> {
+        let msg_type = std::ptr::addr_of!((*msg).msg_type).read();
+        let hnd = std::ptr::addr_of!((*msg).handle_desc_enabled).read() != 0;
+        let ptr_count = std::ptr::addr_of!((*msg).ptr_buff_count).read();
+        let send_count = std::ptr::addr_of!((*msg).send_buff_count).read();
+        let recv_count = std::ptr::addr_of!((*msg).recv_buff_count).read();
+        let xchg_count = std::ptr::addr_of!((*msg).xchg_buff_count).read();
+
+        if !include_ptr && ptr_count != 0 {
+            return Err(IpcSerializeError::InvalidData);
+        }
+
+        let hnd_ptr = std::ptr::addr_of!((*msg).handle_desc);
+        let (has_pid, pid, copy_count, move_count) = if hnd {
+            (
+                std::ptr::addr_of!((*hnd_ptr).has_pid).read() != 0,
+                std::ptr::addr_of!((*hnd_ptr).pid).read(),
+                std::ptr::addr_of!((*hnd_ptr).copy_count).read(),
+                std::ptr::addr_of!((*hnd_ptr).move_count).read(),
+            )
+        } else {
+            (false, 0, 0, 0)
+        };
+
+        let check_ptr = if include_ptr { ptr_count } else { 0 };
+        if [
+            send_count, recv_count, xchg_count, check_ptr, copy_count, move_count,
+        ]
+        .iter()
+        .any(|&c| c > MAX_HEADER_COUNT)
+        {
+            return Err(IpcSerializeError::InvalidData);
+        }
+
+        Ok(Self {
+            msg_type,
+            handle_desc_enabled: hnd,
+            has_pid,
+            pid,
+            copy_handles: std::slice::from_raw_parts(
+                std::ptr::addr_of!((*hnd_ptr).copy_handles).cast::<i32>(),
+                copy_count as usize,
+            ),
+            move_handles: std::slice::from_raw_parts(
+                std::ptr::addr_of!((*hnd_ptr).move_handles).cast::<i32>(),
+                move_count as usize,
+            ),
+            ptr_buffs: std::slice::from_raw_parts(
+                std::ptr::addr_of!((*msg).ptr_buffs).cast::<IpcPtrBufferDesc>(),
+                ptr_count as usize,
+            ),
+            send_buffs: std::slice::from_raw_parts(
+                std::ptr::addr_of!((*msg).send_buffs).cast::<IpcBufferDesc>(),
+                send_count as usize,
+            ),
+            recv_buffs: std::slice::from_raw_parts(
+                std::ptr::addr_of!((*msg).recv_buffs).cast::<IpcBufferDesc>(),
+                recv_count as usize,
+            ),
+            xchg_buffs: std::slice::from_raw_parts(
+                std::ptr::addr_of!((*msg).xchg_buffs).cast::<IpcBufferDesc>(),
+                xchg_count as usize,
+            ),
+        })
+    }
+}
+
+fn handle_stream_len_view(view: &ActiveIpcView<'_>) -> usize {
+    if !view.handle_desc_enabled {
         return 0;
     }
     let mut len = 4;
-    if msg.handle_desc.has_pid != 0 {
+    if view.has_pid {
         len += 8;
     }
-    len += (msg.handle_desc.copy_count as usize) * 4;
-    len += (msg.handle_desc.move_count as usize) * 4;
+    len += view.copy_handles.len() * 4;
+    len += view.move_handles.len() * 4;
     len
 }
 
-fn write_handle_desc(msg: &ParsedIpcMessage, out: &mut [u8], pos: &mut usize) {
-    if msg.handle_desc_enabled == 0 {
+fn write_handle_desc_view(view: &ActiveIpcView<'_>, out: &mut [u8], pos: &mut usize) {
+    if !view.handle_desc_enabled {
         return;
     }
     let mut h_word = 0u32;
-    if msg.handle_desc.has_pid != 0 {
+    if view.has_pid {
         h_word |= 1;
     }
-    h_word |= (msg.handle_desc.copy_count & 0xf) << 1;
-    h_word |= (msg.handle_desc.move_count & 0xf) << 5;
+    h_word |= ((view.copy_handles.len() as u32) & 0xf) << 1;
+    h_word |= ((view.move_handles.len() as u32) & 0xf) << 5;
     write_u32(h_word, out, pos);
 
-    if msg.handle_desc.has_pid != 0 {
-        write_u64(msg.handle_desc.pid, out, pos);
+    if view.has_pid {
+        write_u64(view.pid, out, pos);
     }
 
-    for &handle in &msg.handle_desc.copy_handles[..msg.handle_desc.copy_count as usize] {
+    for &handle in view.copy_handles {
         write_u32(handle as u32, out, pos);
     }
 
-    for &handle in &msg.handle_desc.move_handles[..msg.handle_desc.move_count as usize] {
+    for &handle in view.move_handles {
         write_u32(handle as u32, out, pos);
     }
 }
@@ -96,22 +212,17 @@ fn write_handle_desc(msg: &ParsedIpcMessage, out: &mut [u8], pos: &mut usize) {
 const BUFF_DESC_SIZE: usize = 12;
 
 #[inline(always)]
-fn buff_desc_bytes(msg: &ParsedIpcMessage) -> usize {
-    (msg.send_buff_count + msg.recv_buff_count + msg.xchg_buff_count) as usize * BUFF_DESC_SIZE
+fn buff_desc_bytes_view(view: &ActiveIpcView<'_>) -> usize {
+    (view.send_buffs.len() + view.recv_buffs.len() + view.xchg_buffs.len()) * BUFF_DESC_SIZE
 }
 
 /// Encodes A/B/W descriptors in the order the parser (and HIPC) expects:
 /// send, receive, exchange. Inverse of `IpcBuffDesc(BinaryReader)` in C#:
 /// word0 = size[31:0], word1 = position[31:0],
 /// word2 = flags[1:0] | position[38:36] << 2 | size[35:32] << 24 | position[35:32] << 28.
-fn write_buff_descs(msg: &ParsedIpcMessage, out: &mut [u8], pos: &mut usize) {
-    let lists = [
-        (msg.send_buff_count, &msg.send_buffs),
-        (msg.recv_buff_count, &msg.recv_buffs),
-        (msg.xchg_buff_count, &msg.xchg_buffs),
-    ];
-    for (count, descs) in lists {
-        for desc in &descs[..count as usize] {
+fn write_buff_descs_view(view: &ActiveIpcView<'_>, out: &mut [u8], pos: &mut usize) {
+    for descs in [view.send_buffs, view.recv_buffs, view.xchg_buffs] {
+        for desc in descs {
             let w0 = desc.size as u32;
             let w1 = desc.position as u32;
             let w2 = (desc.flags as u32 & 3)
@@ -125,22 +236,21 @@ fn write_buff_descs(msg: &ParsedIpcMessage, out: &mut [u8], pos: &mut usize) {
     }
 }
 
-pub fn serialize_cmif(
-    msg: &ParsedIpcMessage,
+pub(crate) fn serialize_cmif_view(
+    view: &ActiveIpcView<'_>,
     raw_data: &[u8],
     cmd_ptr: i64,
     recv_list_addr: u64,
     out: &mut [u8],
 ) -> Result<usize, IpcSerializeError> {
-    let mut word0: u32 = msg.msg_type & 0xffff;
-    word0 |= (msg.ptr_buff_count & 0xf) << 16;
-    word0 |= (msg.send_buff_count & 0xf) << 20;
-    word0 |= (msg.recv_buff_count & 0xf) << 24;
-    word0 |= (msg.xchg_buff_count & 0xf) << 28;
+    let mut word0: u32 = view.msg_type & 0xffff;
+    word0 |= ((view.ptr_buffs.len() as u32) & 0xf) << 16;
+    word0 |= ((view.send_buffs.len() as u32) & 0xf) << 20;
+    word0 |= ((view.recv_buffs.len() as u32) & 0xf) << 24;
+    word0 |= ((view.xchg_buffs.len() as u32) & 0xf) << 28;
 
-    validate_counts(msg, true)?;
-    let handle_stream_len = handle_stream_len(msg);
-    let buff_desc_len = buff_desc_bytes(msg);
+    let handle_stream_len = handle_stream_len_view(view);
+    let buff_desc_len = buff_desc_bytes_view(view);
 
     let raw_len_orig = raw_data.len();
     let data_len_aligned = (raw_len_orig + 3) & !3;
@@ -149,20 +259,20 @@ pub fn serialize_cmif(
     let offset_for_pad0 = cmd_ptr
         + 8
         + (handle_stream_len as i64)
-        + ((msg.ptr_buff_count as i64) * 8)
+        + ((view.ptr_buffs.len() as i64) * 8)
         + (buff_desc_len as i64);
     let pad0 = get_pad_size_16(offset_for_pad0) as usize;
     let pad1 = 0x10 - pad0;
 
     let total_data_words = (data_len_aligned + pad0 + pad1) / 4;
     let mut word1: u32 = ((total_data_words as u32) & 0x3ff) | (2 << 10);
-    if msg.handle_desc_enabled != 0 {
+    if view.handle_desc_enabled {
         word1 |= 1 << 31;
     }
 
     let total_len = 8
         + handle_stream_len
-        + (msg.ptr_buff_count as usize) * 8
+        + view.ptr_buffs.len() * 8
         + buff_desc_len
         + pad0
         + raw_length
@@ -179,10 +289,10 @@ pub fn serialize_cmif(
     write_u32(word1, out, &mut pos);
 
     // Handle descriptor
-    write_handle_desc(msg, out, &mut pos);
+    write_handle_desc_view(view, out, &mut pos);
 
     // Ptr buffs
-    for desc in &msg.ptr_buffs[..msg.ptr_buff_count as usize] {
+    for desc in view.ptr_buffs {
         let mut w0: u32 = (((desc.position & 0x0f_0000_0000) >> 20) as u32)
             | (((desc.position & 0x70_0000_0000) >> 30) as u32);
         w0 |= desc.index & 0x03f;
@@ -196,7 +306,7 @@ pub fn serialize_cmif(
     }
 
     // Send / receive / exchange buffer descriptors
-    write_buff_descs(msg, out, &mut pos);
+    write_buff_descs_view(view, out, &mut pos);
 
     // pad0
     out[pos..pos + pad0].fill(0);
@@ -221,31 +331,36 @@ pub fn serialize_cmif(
     Ok(pos)
 }
 
-pub fn serialize_tipc(
+pub fn serialize_cmif(
     msg: &ParsedIpcMessage,
+    raw_data: &[u8],
+    cmd_ptr: i64,
+    recv_list_addr: u64,
+    out: &mut [u8],
+) -> Result<usize, IpcSerializeError> {
+    let view = ActiveIpcView::from_ref(msg, true)?;
+    serialize_cmif_view(&view, raw_data, cmd_ptr, recv_list_addr, out)
+}
+
+pub(crate) fn serialize_tipc_view(
+    view: &ActiveIpcView<'_>,
     raw_data: &[u8],
     out: &mut [u8],
 ) -> Result<usize, IpcSerializeError> {
-    let mut word0: u32 = msg.msg_type & 0xffff;
-    word0 |= (msg.send_buff_count & 0xf) << 20;
-    word0 |= (msg.recv_buff_count & 0xf) << 24;
-    word0 |= (msg.xchg_buff_count & 0xf) << 28;
+    let mut word0: u32 = view.msg_type & 0xffff;
+    word0 |= ((view.send_buffs.len() as u32) & 0xf) << 20;
+    word0 |= ((view.recv_buffs.len() as u32) & 0xf) << 24;
+    word0 |= ((view.xchg_buffs.len() as u32) & 0xf) << 28;
 
-    // TIPC has no pointer (X) descriptors. C# `GetStreamTipc` asserts
-    // `PtrBuff.Count == 0`; reject such a message instead of dropping them.
-    if msg.ptr_buff_count != 0 {
-        return Err(IpcSerializeError::InvalidData);
-    }
-    validate_counts(msg, false)?;
-    let handle_stream_len = handle_stream_len(msg);
-    let buff_desc_len = buff_desc_bytes(msg);
+    let handle_stream_len = handle_stream_len_view(view);
+    let buff_desc_len = buff_desc_bytes_view(view);
 
     let raw_len_orig = raw_data.len();
     let raw_len_aligned = (raw_len_orig + 3) & !3;
     let data_len_words = raw_len_aligned / 4;
 
     let mut word1: u32 = (data_len_words as u32) & 0x3ff;
-    if msg.handle_desc_enabled != 0 {
+    if view.handle_desc_enabled {
         word1 |= 1 << 31;
     }
 
@@ -260,9 +375,9 @@ pub fn serialize_tipc(
     write_u32(word0, out, &mut pos);
     write_u32(word1, out, &mut pos);
 
-    write_handle_desc(msg, out, &mut pos);
+    write_handle_desc_view(view, out, &mut pos);
 
-    write_buff_descs(msg, out, &mut pos);
+    write_buff_descs_view(view, out, &mut pos);
 
     out[pos..pos + raw_len_orig].copy_from_slice(raw_data);
     pos += raw_len_orig;
@@ -271,4 +386,16 @@ pub fn serialize_tipc(
     pos += pad_raw;
 
     Ok(pos)
+}
+
+pub fn serialize_tipc(
+    msg: &ParsedIpcMessage,
+    raw_data: &[u8],
+    out: &mut [u8],
+) -> Result<usize, IpcSerializeError> {
+    if msg.ptr_buff_count != 0 {
+        return Err(IpcSerializeError::InvalidData);
+    }
+    let view = ActiveIpcView::from_ref(msg, false)?;
+    serialize_tipc_view(&view, raw_data, out)
 }

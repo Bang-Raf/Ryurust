@@ -26,7 +26,7 @@ namespace Ryujinx.Graphics.Texture.Astc
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         public const int StatusUnavailable = -100;
 

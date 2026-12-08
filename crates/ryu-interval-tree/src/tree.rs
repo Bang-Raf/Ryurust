@@ -316,11 +316,15 @@ impl FlatIntervalTree {
     /// `q_end`.
     #[inline(always)]
     fn for_each_overlap(&self, q_start: u64, q_end: u64, mut report: impl FnMut(u64)) {
-        if q_start >= q_end {
+        if q_start >= q_end || self.root == NIL {
             return;
         }
 
         let nodes = self.nodes.as_slice();
+        if nodes[self.root as usize].max_end <= q_start {
+            return;
+        }
+
         let mut stack = [NIL; MAX_HEIGHT];
         let mut sp = 0;
         let mut cur = self.root;

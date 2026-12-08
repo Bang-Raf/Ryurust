@@ -48,7 +48,7 @@ namespace Ryujinx.Graphics.Vic
     public static unsafe class NativeVideoVic
     {
         private const string LibraryName = "ryu_video_vic";
-        internal const bool DefaultOptimal = true;
+        internal const bool DefaultOptimal = false;
 
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl]<NativeVicPixel*, nuint, nuint, nuint, NativeVicPixel*, nuint, nuint, nuint, NativeVicRectangle*, NativeVicColorMatrix*, int> _blendSurface;
@@ -64,7 +64,7 @@ namespace Ryujinx.Graphics.Vic
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeVideoVic()
         {

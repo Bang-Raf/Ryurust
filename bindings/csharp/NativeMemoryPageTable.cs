@@ -2,7 +2,9 @@ using Ryujinx.Common;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Ryujinx.Memory
 {
@@ -21,15 +23,16 @@ namespace Ryujinx.Memory
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr> _create;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr, void> _destroy;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, nint*> _l0Ptr;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong> _read;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void> _map;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, void> _unmap;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, ulong, void> _mapRange;
         private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void> _unmapRange;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong*, nuint, ulong*, int> _readBatch;
-        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, byte> _isRangeNonZero;
-        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, byte> _isContiguous;
-        private static readonly delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, RyuContiguousRun*, nuint, nuint> _coalesceRuns;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, byte> _isRangeNonZero;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, byte> _isContiguous;
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, RyuContiguousRun*, nuint, nuint> _coalesceRuns;
 
         private static readonly bool _loaded;
         private static readonly bool _isAvailable;
@@ -39,7 +42,7 @@ namespace Ryujinx.Memory
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeMemoryPageTable()
         {
@@ -52,15 +55,16 @@ namespace Ryujinx.Memory
                     _version = (delegate* unmanaged[Cdecl, SuppressGCTransition]<uint>)GetExportPtr(handle, "ryu_memory_pagetable_version");
                     _create = (delegate* unmanaged[Cdecl]<IntPtr>)GetExportPtr(handle, "ryu_pagetable_create");
                     _destroy = (delegate* unmanaged[Cdecl]<IntPtr, void>)GetExportPtr(handle, "ryu_pagetable_destroy");
+                    _l0Ptr = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, nint*>)GetExportPtr(handle, "ryu_pagetable_l0_ptr");
                     _read = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong>)GetExportPtr(handle, "ryu_pagetable_read");
                     _map = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void>)GetExportPtr(handle, "ryu_pagetable_map");
                     _unmap = (delegate* unmanaged[Cdecl]<IntPtr, ulong, void>)GetExportPtr(handle, "ryu_pagetable_unmap");
                     _mapRange = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, ulong, void>)GetExportPtr(handle, "ryu_pagetable_map_range");
                     _unmapRange = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, void>)GetExportPtr(handle, "ryu_pagetable_unmap_range");
                     _readBatch = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong*, nuint, ulong*, int>)GetExportPtr(handle, "ryu_pagetable_read_batch");
-                    _isRangeNonZero = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, byte>)GetExportPtr(handle, "ryu_pagetable_is_range_nonzero");
-                    _isContiguous = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, byte>)GetExportPtr(handle, "ryu_pagetable_is_contiguous");
-                    _coalesceRuns = (delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, RyuContiguousRun*, nuint, nuint>)GetExportPtr(handle, "ryu_pagetable_coalesce_runs");
+                    _isRangeNonZero = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, byte>)GetExportPtr(handle, "ryu_pagetable_is_range_nonzero");
+                    _isContiguous = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, byte>)GetExportPtr(handle, "ryu_pagetable_is_contiguous");
+                    _coalesceRuns = (delegate* unmanaged[Cdecl, SuppressGCTransition]<IntPtr, ulong, ulong, RyuContiguousRun*, nuint, nuint>)GetExportPtr(handle, "ryu_pagetable_coalesce_runs");
 
                     if (_version != null)
                     {
@@ -70,6 +74,7 @@ namespace Ryujinx.Memory
                     _loaded = _version != null
                         && _create != null
                         && _destroy != null
+                        && _l0Ptr != null
                         && _read != null
                         && _map != null
                         && _unmap != null
@@ -79,7 +84,7 @@ namespace Ryujinx.Memory
                         && _isRangeNonZero != null
                         && _isContiguous != null
                         && _coalesceRuns != null
-                        && version >= 0x00010000;
+                        && version is >= 0x00010001 and < 0x00020000;
                 }
             }
             catch (Exception e)
@@ -97,6 +102,40 @@ namespace Ryujinx.Memory
 
         public static IntPtr Create() => IsAvailable ? _create() : IntPtr.Zero;
         public static void Destroy(IntPtr pt) { if (pt != IntPtr.Zero && _destroy != null) _destroy(pt); }
+
+        public static nint* GetL0Ptr(IntPtr pt) => pt != IntPtr.Zero && _l0Ptr != null ? _l0Ptr(pt) : null;
+
+        /// <summary>
+        /// Walks the 4-level radix page table inline using volatile loads.
+        /// Precondition: <paramref name="l0"/> is non-null and kept alive by the owning handle for the duration of the call.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ulong ReadInline(nint* l0, ulong va)
+        {
+            int l0Idx = (int)((va >> 39) & 0x1FF);
+            nint l1 = Volatile.Read(ref l0[l0Idx]);
+            if (l1 == 0)
+            {
+                return 0;
+            }
+
+            int l1Idx = (int)((va >> 30) & 0x1FF);
+            nint l2 = Volatile.Read(ref ((nint*)l1)[l1Idx]);
+            if (l2 == 0)
+            {
+                return 0;
+            }
+
+            int l2Idx = (int)((va >> 21) & 0x1FF);
+            nint l3 = Volatile.Read(ref ((nint*)l2)[l2Idx]);
+            if (l3 == 0)
+            {
+                return 0;
+            }
+
+            int l3Idx = (int)((va >> 12) & 0x1FF);
+            return Volatile.Read(ref ((ulong*)l3)[l3Idx]);
+        }
 
         public static ulong Read(IntPtr pt, ulong va)
         {

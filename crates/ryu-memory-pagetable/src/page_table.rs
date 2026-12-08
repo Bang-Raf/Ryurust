@@ -20,6 +20,7 @@ pub struct RyuContiguousRun {
     pub size: u64,
 }
 
+#[repr(C)]
 pub struct L3Node {
     pub entries: [AtomicU64; LEVEL_SIZE],
 }
@@ -32,6 +33,7 @@ impl L3Node {
     }
 }
 
+#[repr(C)]
 pub struct L2Node {
     pub entries: [AtomicPtr<L3Node>; LEVEL_SIZE],
 }
@@ -44,6 +46,7 @@ impl L2Node {
     }
 }
 
+#[repr(C)]
 pub struct L1Node {
     pub entries: [AtomicPtr<L2Node>; LEVEL_SIZE],
 }
@@ -61,10 +64,34 @@ impl L1Node {
 /// Level nodes (`L1Node`, `L2Node`, `L3Node`) are never freed during `unmap`/`unmap_range`
 /// (only leaf entries are cleared atomically), eliminating Use-After-Free races when readers
 /// traverse concurrently without locks. All allocated nodes are freed in `Drop`.
+#[repr(C)]
 pub struct Radix48PageTable {
     l0: [AtomicPtr<L1Node>; LEVEL_SIZE],
     write_lock: Mutex<()>,
 }
+
+const _: () = {
+    assert!(std::mem::size_of::<AtomicU64>() == std::mem::size_of::<u64>());
+    assert!(std::mem::align_of::<AtomicU64>() == std::mem::align_of::<u64>());
+    assert!(std::mem::size_of::<AtomicPtr<L1Node>>() == std::mem::size_of::<*mut L1Node>());
+    assert!(std::mem::align_of::<AtomicPtr<L1Node>>() == std::mem::align_of::<*mut L1Node>());
+    assert!(std::mem::size_of::<AtomicPtr<L2Node>>() == std::mem::size_of::<*mut L2Node>());
+    assert!(std::mem::align_of::<AtomicPtr<L2Node>>() == std::mem::align_of::<*mut L2Node>());
+    assert!(std::mem::size_of::<AtomicPtr<L3Node>>() == std::mem::size_of::<*mut L3Node>());
+    assert!(std::mem::align_of::<AtomicPtr<L3Node>>() == std::mem::align_of::<*mut L3Node>());
+    assert!(std::mem::size_of::<L3Node>() == LEVEL_SIZE * std::mem::size_of::<u64>());
+    assert!(std::mem::align_of::<L3Node>() == std::mem::align_of::<u64>());
+    assert!(std::mem::size_of::<L2Node>() == LEVEL_SIZE * std::mem::size_of::<*mut L3Node>());
+    assert!(std::mem::align_of::<L2Node>() == std::mem::align_of::<*mut L3Node>());
+    assert!(std::mem::size_of::<L1Node>() == LEVEL_SIZE * std::mem::size_of::<*mut L2Node>());
+    assert!(std::mem::align_of::<L1Node>() == std::mem::align_of::<*mut L2Node>());
+    assert!(std::mem::offset_of!(L3Node, entries) == 0);
+    assert!(std::mem::offset_of!(L2Node, entries) == 0);
+    assert!(std::mem::offset_of!(L1Node, entries) == 0);
+    assert!(std::mem::offset_of!(Radix48PageTable, l0) == 0);
+    assert!(std::mem::size_of::<RyuContiguousRun>() == 16);
+    assert!(std::mem::offset_of!(RyuContiguousRun, size) == 8);
+};
 
 // SAFETY: all level pointers and leaf entries use atomic operations with Acquire/Release
 // ordering, nodes live until `Drop`, and mutations serialize on `write_lock`.
@@ -83,6 +110,14 @@ impl Radix48PageTable {
             l0: std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut())),
             write_lock: Mutex::new(()),
         }
+    }
+
+    /// Returns a lock-free readable base pointer to the L0 directory array.
+    /// Callers holding this pointer across writes must mutate via `*_concurrent`
+    /// methods (not `&mut self`) until readers finish before `Drop`.
+    #[inline(always)]
+    pub fn l0_ptr(&self) -> *const *mut L1Node {
+        self.l0.as_ptr().cast::<*mut L1Node>()
     }
 
     #[inline(always)]
@@ -142,7 +177,7 @@ impl Radix48PageTable {
     }
 
     pub fn map_concurrent(&self, va: u64, value: u64) {
-        let _guard = self.write_lock.lock().unwrap();
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let l3_idx = ((va >> PAGE_BITS) & LEVEL_MASK) as usize;
         let l2_idx = ((va >> (PAGE_BITS + LEVEL_BITS)) & LEVEL_MASK) as usize;
         let l1_idx = ((va >> (PAGE_BITS + LEVEL_BITS * 2)) & LEVEL_MASK) as usize;
@@ -174,7 +209,7 @@ impl Radix48PageTable {
     }
 
     pub fn map_range_concurrent(&self, va: u64, size: u64, host_ptr_base: u64) {
-        let _guard = self.write_lock.lock().unwrap();
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (mut page, end) = Self::page_span(va, size);
         let first = page;
         while page < end {
@@ -202,7 +237,7 @@ impl Radix48PageTable {
     }
 
     pub fn unmap_concurrent(&self, va: u64) {
-        let _guard = self.write_lock.lock().unwrap();
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let l3_idx = ((va >> PAGE_BITS) & LEVEL_MASK) as usize;
         let l2_idx = ((va >> (PAGE_BITS + LEVEL_BITS)) & LEVEL_MASK) as usize;
         let l1_idx = ((va >> (PAGE_BITS + LEVEL_BITS * 2)) & LEVEL_MASK) as usize;
@@ -232,7 +267,7 @@ impl Radix48PageTable {
     }
 
     pub fn unmap_range_concurrent(&self, va: u64, size: u64) {
-        let _guard = self.write_lock.lock().unwrap();
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (mut page, end) = Self::page_span(va, size);
 
         while page < end {

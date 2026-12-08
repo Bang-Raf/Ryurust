@@ -27,11 +27,23 @@ namespace Ryujinx.Common.Collections
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         private IntPtr _handle;
 
-        public int Count => _handle != IntPtr.Zero && _isAvailable ? (int)_len(_handle) : 0;
+        public int Count
+        {
+            get
+            {
+                if (_handle != IntPtr.Zero && IsAvailable)
+                {
+                    int len = (int)_len(_handle);
+                    GC.KeepAlive(this);
+                    return len;
+                }
+                return 0;
+            }
+        }
 
         static NativeIntervalTree()
         {
@@ -87,6 +99,11 @@ namespace Ryujinx.Common.Collections
             {
                 _handle = _create();
             }
+
+            if (_handle == IntPtr.Zero)
+            {
+                GC.SuppressFinalize(this);
+            }
         }
 
         public void Insert(ulong start, ulong end, ulong value)
@@ -99,6 +116,7 @@ namespace Ryujinx.Common.Collections
                 }
 
                 _insert(_handle, start, end, value);
+                GC.KeepAlive(this);
             }
         }
 
@@ -111,7 +129,9 @@ namespace Ryujinx.Common.Collections
                     RyurustRuntime.RecordCall(_runtimeId);
                 }
 
-                return _remove(_handle, start, end, value) == 1;
+                bool removed = _remove(_handle, start, end, value) == 1;
+                GC.KeepAlive(this);
+                return removed;
             }
             return false;
         }
@@ -121,6 +141,7 @@ namespace Ryujinx.Common.Collections
             if (_handle != IntPtr.Zero && IsAvailable)
             {
                 _clear(_handle);
+                GC.KeepAlive(this);
             }
         }
 
@@ -133,15 +154,21 @@ namespace Ryujinx.Common.Collections
                     RyurustRuntime.RecordCall(_runtimeId);
                 }
 
+                int found;
                 if (destination.IsEmpty)
                 {
-                    return (int)_findOverlaps(_handle, start, end, null, 0);
+                    found = (int)_findOverlaps(_handle, start, end, null, 0);
+                }
+                else
+                {
+                    fixed (ulong* pDst = destination)
+                    {
+                        found = (int)_findOverlaps(_handle, start, end, pDst, (nuint)destination.Length);
+                    }
                 }
 
-                fixed (ulong* pDst = destination)
-                {
-                    return (int)_findOverlaps(_handle, start, end, pDst, (nuint)destination.Length);
-                }
+                GC.KeepAlive(this);
+                return found;
             }
             return 0;
         }
@@ -155,15 +182,21 @@ namespace Ryujinx.Common.Collections
                     RyurustRuntime.RecordCall(_runtimeId);
                 }
 
+                int found;
                 if (destination.IsEmpty)
                 {
-                    return (int)_findByStart(_handle, start, null, 0);
+                    found = (int)_findByStart(_handle, start, null, 0);
+                }
+                else
+                {
+                    fixed (ulong* pDst = destination)
+                    {
+                        found = (int)_findByStart(_handle, start, pDst, (nuint)destination.Length);
+                    }
                 }
 
-                fixed (ulong* pDst = destination)
-                {
-                    return (int)_findByStart(_handle, start, pDst, (nuint)destination.Length);
-                }
+                GC.KeepAlive(this);
+                return found;
             }
             return 0;
         }

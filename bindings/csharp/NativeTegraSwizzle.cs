@@ -12,7 +12,8 @@ namespace Ryujinx.Graphics.Texture
         internal const bool DefaultOptimal = true;
 
         public const int SeqMinBytes = 4096;
-        public const int ParallelMinBytes = 512 * 1024;
+        public const int ParallelMinBytes = 2 * 1024 * 1024;
+        private static readonly bool AllowParallel = Environment.ProcessorCount > 4;
 
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<uint> _version;
         private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<int, int, int, int, int, int, nuint> _querySize;
@@ -49,7 +50,7 @@ namespace Ryujinx.Graphics.Texture
         private static readonly List<string> _missingExports = [];
 
         public static bool IsLoaded => _loaded;
-        public static bool IsAvailable => _isAvailable && !RyurustRuntime.BypassNative;
+        public static bool IsAvailable => RyurustRuntime.IsActive(_isAvailable);
 
         static NativeTegraSwizzle()
         {
@@ -126,7 +127,7 @@ namespace Ryujinx.Graphics.Texture
             fixed (byte* pDst = dst)
             fixed (byte* pSrc = src)
             {
-                int status = sliceBytes >= ParallelMinBytes
+                int status = AllowParallel && sliceBytes >= ParallelMinBytes
                     ? _blToPitchPar(pDst, (nuint)dst.Length, pSrc, (nuint)src.Length, width, height, stride, bytesPerPixel, gobBlocksInY)
                     : _blToPitch(pDst, (nuint)dst.Length, pSrc, (nuint)src.Length, width, height, stride, bytesPerPixel, gobBlocksInY);
                 return status == 0;
@@ -157,7 +158,7 @@ namespace Ryujinx.Graphics.Texture
             fixed (byte* pDst = dst)
             fixed (byte* pSrc = src)
             {
-                int status = sliceBytes >= ParallelMinBytes
+                int status = AllowParallel && sliceBytes >= ParallelMinBytes
                     ? _pitchToBlPar(pDst, (nuint)dst.Length, pSrc, (nuint)src.Length, width, height, stride, bytesPerPixel, gobBlocksInY)
                     : _pitchToBl(pDst, (nuint)dst.Length, pSrc, (nuint)src.Length, width, height, stride, bytesPerPixel, gobBlocksInY);
                 return status == 0;
